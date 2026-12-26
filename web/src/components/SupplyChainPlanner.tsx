@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import type { SupplyChain, SupplyNode, TrainAvailability, RecipeOption } from "../lib/types";
 import { ItemIcon } from "./ItemIcon";
 
@@ -7,6 +7,20 @@ const SOURCE_OPTIONS: { value: SupplyNode['source']; label: string; cls: string 
   { value: "train", label: "Train", cls: "bg-amber-800 text-amber-200 border-amber-600" },
   { value: "ignore", label: "Ignor.", cls: "bg-gray-700 text-gray-300 border-gray-600" },
 ];
+
+// Baut aus einem Rezept die Zutatenliste (eine Ebene). Wird bei jedem
+// Rezept-Wechsel neu angewendet, damit nie Zutaten eines alten Rezepts
+// stehen bleiben (z. B. battery-mk01 zeigte Zutaten des Rezepts "battery").
+function recipeToNodes(r: RecipeOption): SupplyNode[] {
+  return r.ingredients.map(ing => ({
+    itemName: ing.name,
+    itemType: ing.type as 'item' | 'fluid',
+    amountPerCraft: ing.amount,
+    source: 'local' as const,
+    childRecipe: null,
+    children: []
+  }));
+}
 
 function parseStations(payload: any): TrainAvailability {
   const provides: TrainAvailability['provides'] = {};
@@ -46,6 +60,23 @@ export function SupplyChainPlanner({ planet, stationsSnap }: { planet: string; s
   });
   const [graphMeta, setGraphMeta] = useState<any>(null);
   const [itemNames, setItemNames] = useState<string[]>([]);
+
+  // Node-PUTs je Chain serialisieren: der Endpoint loescht-alles+fuegt-ein,
+  // zwei parallele PUTs (z. B. Item-Wechsel [] + Rezept-Wechsel [neu]) duerfen
+  // sich nicht in falscher Reihenfolge ueberholen.
+  const nodeSaveQueues = useRef<Map<number, Promise<void>>>(new Map());
+  const saveNodes = useCallback((id: number, nodes: SupplyNode[]) => {
+    const prev = nodeSaveQueues.current.get(id) ?? Promise.resolve();
+    const next = prev
+      .then(() => fetch(`/api/supply-chain/${id}/nodes`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nodes })
+      }))
+      .then(r => { if (!r.ok) throw new Error(`nodes PUT ${id} failed`); })
+      .catch(() => {});
+    nodeSaveQueues.current.set(id, next);
+    return next;
+  }, []);
 
   // Load graph meta for item list
   useEffect(() => {
@@ -103,13 +134,6 @@ export function SupplyChainPlanner({ planet, stationsSnap }: { planet: string; s
     if (r.ok) setChains(prev => prev.map(c => c.id === id ? { ...c, ...data } : c));
   };
 
-  const saveNodes = async (id: number, nodes: SupplyNode[]) => {
-    await fetch(`/api/supply-chain/${id}/nodes`, {
-      method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nodes })
-    });
-  };
-
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-3">
@@ -148,6 +172,11 @@ function ChainCard({ chain, expanded, onToggle, onDelete, onUpdate, onSaveNodes,
     onUpdate: (d: any) => void; onSaveNodes: (ns: SupplyNode[]) => void;
     trainAvail: TrainAvailability; itemNames: string[]; graphMeta: any; planet: string }) {
   const [localNodes, setLocalNodes] = useState<SupplyNode[]>(chain.nodes ?? []);
+  // Wird true, sobald der Nutzer die Zutatenliste selbst veraendert hat — der
+  // Mount-Fetch darf dann nicht mehr ueber seine (inzwischen veraltete) Antwort
+  // frisch gewaehlte Rezepte/Items ueberschreiben.
+  const localNodesDirty = useRef(false);
+  const setLocalNodesSafe: typeof setLocalNodes = (v) => { localNodesDirty.current = true; setLocalNodes(v); };
   const [targetRateStr, setTargetRateStr] = useState(chain.targetPerMin?.toString() ?? "");
   const [itemSearch, setItemSearch] = useState(chain.targetItem);
   const [showItemSearch, setShowItemSearch] = useState(false);
@@ -157,13 +186,20 @@ function ChainCard({ chain, expanded, onToggle, onDelete, onUpdate, onSaveNodes,
   useEffect(() => {
     // Load full chain with nodes from the API
     fetch(`/api/supply-chain/${chain.id}`).then(r => r.json()).then(c => {
-      setLocalNodes(c.nodes ?? []);
+      if (!localNodesDirty.current) setLocalNodes(c.nodes ?? []);
     }).catch(() => {});
   }, [chain.id]);
 
+  // Stale-Antworten verwerfen, wenn schnell hintereinander mehrere Items
+  // gewaehlt werden — sonst zeigt die Rezept-Liste das vorherige Item.
+  const recipeReqToken = useRef(0);
   const loadRecipes = async (item: string) => {
+    const token = ++recipeReqToken.current;
     const r = await fetch(`/api/supply-chain/recipes/${item}?surface=${planet}`);
-    if (r.ok) setRecipes(await r.json());
+    if (r.ok) {
+      const data = await r.json();
+      if (recipeReqToken.current === token) setRecipes(data);
+    }
   };
 
   useEffect(() => {
@@ -182,15 +218,15 @@ function ChainCard({ chain, expanded, onToggle, onDelete, onUpdate, onSaveNodes,
   };
 
   const addIngredient = (node: SupplyNode) => {
-    setLocalNodes(prev => [...prev, node]);
+    setLocalNodesSafe(prev => [...prev, node]);
   };
 
   const updateNode = (idx: number, update: Partial<SupplyNode>) => {
-    setLocalNodes(prev => prev.map((n, i) => i === idx ? { ...n, ...update } : n));
+    setLocalNodesSafe(prev => prev.map((n, i) => i === idx ? { ...n, ...update } : n));
   };
 
   const updateNodeDeep = (path: number[], update: Partial<SupplyNode>) => {
-    setLocalNodes(prev => {
+    setLocalNodesSafe(prev => {
       const next = [...prev];
       let arr = next;
       for (let i = 0; i < path.length - 1; i++) arr = arr[path[i]].children as SupplyNode[];
@@ -200,11 +236,11 @@ function ChainCard({ chain, expanded, onToggle, onDelete, onUpdate, onSaveNodes,
   };
 
   const removeNode = (idx: number) => {
-    setLocalNodes(prev => prev.filter((_, i) => i !== idx));
+    setLocalNodesSafe(prev => prev.filter((_, i) => i !== idx));
   };
 
   const removeNodeDeep = (path: number[]) => {
-    setLocalNodes(prev => {
+    setLocalNodesSafe(prev => {
       const next = [...prev];
       let arr = next;
       for (let i = 0; i < path.length - 1; i++) arr = arr[path[i]].children as SupplyNode[];
@@ -262,9 +298,14 @@ function ChainCard({ chain, expanded, onToggle, onDelete, onUpdate, onSaveNodes,
                   {filteredItems.slice(0, 30).map(n => (
                     <div key={n} className="px-2 py-0.5 text-xs hover:bg-gray-700 cursor-pointer"
                       onMouseDown={() => {
-                        onUpdate({ targetItem: n });
+                        // Item-Wechsel macht das alte Rezept und die daraus
+                        // abgeleitete Zutatenliste ungueltig — zuruecksetzen,
+                        // damit nichts Veraltetes stehen bleibt.
+                        onUpdate({ targetItem: n, recipeName: "" });
                         setItemSearch(n);
                         setShowItemSearch(false);
+                        setLocalNodesSafe([]);
+                        onSaveNodes([]);
                       }}>
                       {n}
                     </div>
@@ -278,27 +319,21 @@ function ChainCard({ chain, expanded, onToggle, onDelete, onUpdate, onSaveNodes,
             <div className="relative">
               <button onClick={() => setShowRecipes(!showRecipes)}
                 className="text-xs bg-black/30 border border-panelborder rounded px-2 py-0.5 hover:bg-gray-700 min-w-[100px] text-left">
-                {selectedRecipe ? selectedRecipe.name : chain.recipeName}
+                {selectedRecipe ? selectedRecipe.name : chain.recipeName || "Rezept wählen..."}
               </button>
               {showRecipes && (
                 <div className="absolute z-10 top-full left-0 mt-0.5 bg-gray-800 border border-panelborder rounded shadow-lg max-h-60 overflow-y-auto">
                   {recipes.map(r => (
                     <div key={r.name} className="px-2 py-1 text-xs hover:bg-gray-700 cursor-pointer whitespace-nowrap"
                       onMouseDown={() => {
+                        // Rezept-Wechsel ersetzt die Zutatenliste IMMER und
+                        // speichert sie — sonst bleiben Zutaten eines vorher
+                        // gewaehlten Rezepts stehen oder gehen nach Reload verloren.
+                        const newNodes = recipeToNodes(r);
                         onUpdate({ recipeName: r.name });
+                        setLocalNodesSafe(newNodes);
+                        onSaveNodes(newNodes);
                         setShowRecipes(false);
-                        // Also auto-add ingredients if we have recipe data
-                        if (localNodes.length === 0 && r.ingredients.length > 0) {
-                          const newNodes: SupplyNode[] = r.ingredients.map(ing => ({
-                            itemName: ing.name,
-                            itemType: ing.type as 'item' | 'fluid',
-                            amountPerCraft: ing.amount,
-                            source: 'local' as const,
-                            childRecipe: null,
-                            children: []
-                          }));
-                          setLocalNodes(newNodes);
-                        }
                       }}>
                       <span className="font-medium">{r.name}</span>
                       <span className="text-gray-500 ml-2">
@@ -449,14 +484,7 @@ function IngredientNode({ node, path, trainAvail, itemNames, graphMeta, planet, 
   };
 
   const handleRecipeSelect = (recipe: RecipeOption) => {
-    const newChildren = recipe.ingredients.map(ing => ({
-      itemName: ing.name,
-      itemType: ing.type as 'item' | 'fluid',
-      amountPerCraft: ing.amount,
-      source: 'local' as const,
-      childRecipe: null,
-      children: []
-    }));
+    const newChildren = recipeToNodes(recipe);
     onUpdate({
       childRecipe: recipe.name,
       children: newChildren
