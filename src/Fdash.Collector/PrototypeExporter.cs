@@ -51,6 +51,17 @@ public sealed class PrototypeExporter {
     public IReadOnlyDictionary<string, string> BurntFrom { get; private set; }
         = new Dictionary<string, string>();
 
+    /// <summary>Belts, Inserter, Rohre, Masten usw. nach Entity-Name. Wie die
+    /// drei folgenden leer bei Exporten vor Mod 0.6.0.</summary>
+    public IReadOnlyDictionary<string, LogisticProto> Logistics { get; private set; }
+        = new Dictionary<string, LogisticProto>();
+    public IReadOnlyDictionary<string, ModuleProto> Modules { get; private set; }
+        = new Dictionary<string, ModuleProto>();
+    public IReadOnlyDictionary<string, ItemProto> Items { get; private set; }
+        = new Dictionary<string, ItemProto>();
+    public IReadOnlyDictionary<string, FluidProto> Fluids { get; private set; }
+        = new Dictionary<string, FluidProto>();
+
     public PrototypeExporter(IOptions<CollectorOptions> options, ILogger<PrototypeExporter> log) {
         this.options = options.Value;
         this.log = log;
@@ -155,6 +166,7 @@ public sealed class PrototypeExporter {
                     MainProduct = p.Value.TryGetProperty("main", out JsonElement mn) && mn.ValueKind == JsonValueKind.String
                         ? mn.GetString() : null,
                     Hidden = p.Value.TryGetProperty("hid", out JsonElement hd) && hd.ValueKind == JsonValueKind.True,
+                    ModuleCategories = p.Value.TryGetProperty("modcat", out _) ? strList(p.Value, "modcat") : null,
                     AllowProductivity = p.Value.TryGetProperty("prodmod", out JsonElement pm) && pm.ValueKind == JsonValueKind.True,
                     Ingredients = parseIo(p.Value, "ing"),
                     Products = parseIo(p.Value, "prod")
@@ -215,31 +227,48 @@ public sealed class PrototypeExporter {
         UnlockedBy = unlockedBy;
 
         // Beides erst ab Mod 0.4.0; aeltere Exporte lassen die Felder weg.
+        PrototypeParts parts = new PrototypeParts(root);
         List<CrafterProto> crafters = new();
         if(root.TryGetProperty("crafters", out JsonElement cr) && cr.ValueKind == JsonValueKind.Object) {
-            foreach(JsonProperty p in cr.EnumerateObject()) {
-                crafters.Add(new CrafterProto {
-                    Name = p.Name,
-                    Categories = strList(p.Value, "cats"),
-                    Speed = p.Value.TryGetProperty("speed", out JsonElement sp) && sp.ValueKind == JsonValueKind.Number
-                        ? sp.GetDouble() : 1,
-                    ModuleSlots = p.Value.TryGetProperty("modules", out JsonElement mo) && mo.ValueKind == JsonValueKind.Number
-                        ? (int)mo.GetDouble() : 0,
-                    Item = p.Value.TryGetProperty("item", out JsonElement ci) && ci.ValueKind == JsonValueKind.String
-                        ? ci.GetString() : null
-                });
-            }
+            foreach(JsonProperty p in cr.EnumerateObject()) crafters.Add(parts.Crafter(p.Name, p.Value));
         }
         Crafters = crafters;
 
         Dictionary<string, string> burntFrom = new(StringComparer.Ordinal);
+        Dictionary<string, ItemProto> items = new(StringComparer.Ordinal);
         if(root.TryGetProperty("items", out JsonElement its) && its.ValueKind == JsonValueKind.Object) {
             foreach(JsonProperty p in its.EnumerateObject()) {
-                if(p.Value.ValueKind == JsonValueKind.Object && p.Value.TryGetProperty("burnt", out JsonElement bu)
+                if(p.Value.ValueKind != JsonValueKind.Object) continue;
+                if(p.Value.TryGetProperty("burnt", out JsonElement bu)
                     && bu.ValueKind == JsonValueKind.String) burntFrom.TryAdd(bu.GetString()!, p.Name);
+                // Ohne Stapelgroesse stammt die Datei aus einem aelteren Mod.
+                if(p.Value.TryGetProperty("st", out _)) items[p.Name] = parts.Item(p.Name, p.Value);
             }
         }
         BurntFrom = burntFrom;
+        Items = items;
+
+        // Ab Mod 0.6.0.
+        Dictionary<string, LogisticProto> logistics = new(StringComparer.Ordinal);
+        if(root.TryGetProperty("logistics", out JsonElement lo) && lo.ValueKind == JsonValueKind.Object) {
+            foreach(JsonProperty p in lo.EnumerateObject()) logistics[p.Name] = parts.Logistic(p.Name, p.Value);
+        }
+        Logistics = logistics;
+
+        Dictionary<string, ModuleProto> modules = new(StringComparer.Ordinal);
+        if(root.TryGetProperty("modules", out JsonElement mods) && mods.ValueKind == JsonValueKind.Object) {
+            foreach(JsonProperty p in mods.EnumerateObject()) modules[p.Name] = parts.Module(p.Name, p.Value);
+        }
+        Modules = modules;
+
+        // Der Export nennt nur Fluids, die vom Standard abweichen; hier stehen alle.
+        Dictionary<string, FluidProto> fluids = new(StringComparer.Ordinal);
+        if(root.TryGetProperty("fluids", out JsonElement fl) && fl.ValueKind == JsonValueKind.Object) {
+            foreach(string name in fluidNames) {
+                fluids[name] = fl.TryGetProperty(name, out JsonElement f) ? parts.Fluid(name, f) : new FluidProto { Name = name };
+            }
+        }
+        Fluids = fluids;
 
         log.LogInformation("Loaded {Res} resources, {Rec} recipes, {Tech} technologies, {Stem} icon stems, {Fluid} fluids.",
             res.Count, recipes.Count, techs.Count, stems.Count, fluidNames.Count);
@@ -256,6 +285,9 @@ public sealed class PrototypeExporter {
         return list;
     }
 
+    private static double? numOrNull(JsonElement e, string prop) =>
+        e.TryGetProperty(prop, out JsonElement v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+
     /// <summary>Kompakte {n=name, t=type, a=amount}-Liste aus einem Rezept-Eintrag.</summary>
     private static List<RecipeIo> parseIo(JsonElement recipe, string prop) {
         List<RecipeIo> list = new();
@@ -267,11 +299,223 @@ public sealed class PrototypeExporter {
                     ? t.GetString()! : "item";
                 double amount = e.TryGetProperty("a", out JsonElement a) && a.ValueKind == JsonValueKind.Number
                     ? a.GetDouble() : 1;
-                list.Add(new RecipeIo { Name = name, Type = type, Amount = amount });
+                list.Add(new RecipeIo {
+                    Name = name,
+                    Type = type,
+                    Amount = amount,
+                    FluidBoxIndex = (int?)numOrNull(e, "fi"),
+                    ExtraFluidBoxes = e.TryGetProperty("fo", out JsonElement fo) && fo.ValueKind == JsonValueKind.Array
+                        ? fo.EnumerateArray().Select(i => i.GetInt32()).ToList() : null,
+                    MinTemperature = numOrNull(e, "t1"),
+                    MaxTemperature = numOrNull(e, "t2"),
+                    Temperature = numOrNull(e, "tp"),
+                    IgnoredByProductivity = numOrNull(e, "ip")
+                });
             }
         }
         return list;
     }
+}
+
+/// <summary>
+/// Uebersetzt die kurzen Schluessel der Gebaeude- und Logistik-Eintraege. Was sie
+/// bedeuten und welcher Standardwert bei einem fehlenden gilt, steht am Schreiber
+/// (<c>mod/fdash-exporter/scripts/protoexport.lua</c>); beide Seiten gehoeren zusammen.
+/// </summary>
+internal sealed class PrototypeParts {
+    private readonly List<List<string>> fluidCats;
+    private readonly List<List<string>> moduleCats;
+    private readonly List<List<string>> effects;
+
+    public PrototypeParts(JsonElement root) {
+        fluidCats = lists(root, "fluid_cats");
+        moduleCats = lists(root, "module_cats");
+        effects = lists(root, "effects");
+    }
+
+    public CrafterProto Crafter(string name, JsonElement e) {
+        int slots = (int)num(e, "modules");
+        int width = (int)num(e, "w");
+        return new CrafterProto {
+            Name = name,
+            Categories = strings(e, "cats"),
+            Speed = num(e, "speed", 1),
+            ModuleSlots = slots,
+            BaseSpeed = num(e, "bs"),
+            BaseProductivity = num(e, "bp"),
+            Item = str(e, "item"),
+            Type = str(e, "typ") ?? "assembling-machine",
+            Hidden = flag(e, "hid"),
+            Width = width,
+            Height = (int)num(e, "h", width),
+            Rotatable = !flag(e, "norot"),
+            Mirrorable = !flag(e, "nomir"),
+            Ground = str(e, "ground"),
+            Energy = energy(e),
+            FluidBoxes = fluidBoxes(e),
+            FluidBoxesAlwaysOn = flag(e, "fbon"),
+            OutputAt = offset(e, "out"),
+            FixedRecipe = str(e, "fixed"),
+            MaxItemIngredients = (int?)numOrNull(e, "maxin"),
+            MaxItemProducts = (int?)numOrNull(e, "maxout"),
+            ModuleEffects = slots > 0 ? pick(effects, e, "eff") ?? new() : new(),
+            ModuleCategories = slots > 0 ? pick(moduleCats, e, "mcat") : null,
+            SurfaceConditions = objects(e, "surf")
+                .Select(s => new SurfaceConditionProto(str(s, "p") ?? "", numOrNull(s, "min"), numOrNull(s, "max"))).ToList()
+        };
+    }
+
+    public LogisticProto Logistic(string name, JsonElement e) {
+        int width = (int)num(e, "w", 1);
+        List<FluidBoxProto> boxes = fluidBoxes(e);
+        return new LogisticProto {
+            Name = name,
+            Type = str(e, "t") ?? "",
+            Item = str(e, "item") ?? name,
+            Hidden = flag(e, "hid"),
+            Width = width,
+            Height = (int)num(e, "h", width),
+            Energy = energy(e),
+            FluidBoxes = boxes,
+            ItemsPerSecond = num(e, "v"),
+            Underground = str(e, "ug"),
+            Splitter = str(e, "sp"),
+            // Beim Rohr steht die Distanz am Anschluss, beim Belt am Eintrag.
+            MaxDistance = (int)num(e, "max", boxes.SelectMany(b => b.Connections)
+                .Select(c => c.UndergroundDistance).DefaultIfEmpty(0).Max()),
+            RotationSpeed = num(e, "rs"),
+            ExtensionSpeed = num(e, "es"),
+            Pickup = offset(e, "pick"),
+            Drop = offset(e, "drop"),
+            FilterSlots = (int)num(e, "flt"),
+            Bulk = flag(e, "bulk"),
+            StackBonus = (int)num(e, "sb"),
+            BeltStack = (int)num(e, "bs", 1),
+            Capacity = num(e, "cap"),
+            FluidPerSecond = num(e, "fps"),
+            Mode = str(e, "mode"),
+            Threshold = num(e, "thr"),
+            SupplyRadius = num(e, "area"),
+            WireDistance = num(e, "wire"),
+            Slots = (int)num(e, "slots")
+        };
+    }
+
+    public ModuleProto Module(string name, JsonElement e) {
+        Dictionary<string, double> values = new(StringComparer.Ordinal);
+        if(e.TryGetProperty("eff", out JsonElement eff) && eff.ValueKind == JsonValueKind.Object) {
+            foreach(JsonProperty p in eff.EnumerateObject()) values[p.Name] = p.Value.GetDouble();
+        }
+        return new ModuleProto {
+            Name = name, Category = str(e, "cat") ?? "", Tier = (int)num(e, "tier"), Effects = values
+        };
+    }
+
+    public ItemProto Item(string name, JsonElement e) => new ItemProto {
+        Name = name, StackSize = (int)num(e, "st"), FuelValue = num(e, "fuel"), FuelCategories = strings(e, "fc"), Burnt = str(e, "burnt")
+    };
+
+    public FluidProto Fluid(string name, JsonElement e) => new FluidProto {
+        Name = name, FuelValue = num(e, "fuel"), DefaultTemperature = num(e, "temp", 15)
+    };
+
+    private static EnergyProto energy(JsonElement e) {
+        string type = str(e, "en") ?? "electric";
+        double usage = num(e, "eu");
+        bool heated = e.TryGetProperty("heat", out JsonElement heat) && heat.ValueKind == JsonValueKind.Object;
+        return new EnergyProto {
+            Type = type,
+            UsageW = usage,
+            DrainW = type == "electric" ? num(e, "dr", usage / 30) : 0,
+            Effectivity = num(e, "ef", 1),
+            FuelCategories = strings(e, "fc"),
+            BurnsFluid = flag(e, "burn"),
+            FluidPerSecond = num(e, "fu"),
+            HeatMinTemperature = heated ? numOrNull(heat, "t") : null,
+            HeatConnections = heated ? connections(heat, FluidBoxProto.Both) : new()
+        };
+    }
+
+    private List<FluidBoxProto> fluidBoxes(JsonElement e) {
+        List<FluidBoxProto> list = new();
+        foreach(JsonElement b in objects(e, "fb")) {
+            string kind = flow(b, "k") ?? FluidBoxProto.None;
+            list.Add(new FluidBoxProto {
+                Kind = kind,
+                Energy = flag(b, "e"),
+                Filter = str(b, "f"),
+                Volume = num(b, "v"),
+                MinTemperature = numOrNull(b, "t1"),
+                MaxTemperature = numOrNull(b, "t2"),
+                Categories = pick(fluidCats, b, "cc") ?? new(),
+                Connections = connections(b, kind == FluidBoxProto.None ? FluidBoxProto.Both : kind)
+            });
+        }
+        return list;
+    }
+
+    private static List<FluidConnectionProto> connections(JsonElement e, string defaultFlow) =>
+        objects(e, "c").Select(c => new FluidConnectionProto {
+            X = num(c, "x"),
+            Y = num(c, "y"),
+            Direction = (int)num(c, "d"),
+            Flow = flow(c, "fl") ?? defaultFlow,
+            UndergroundDistance = (int)num(c, "ug"),
+            Linked = flag(c, "l")
+        }).ToList();
+
+    private static string? flow(JsonElement e, string prop) => str(e, prop) switch {
+        "i" => FluidBoxProto.Input,
+        "o" => FluidBoxProto.Output,
+        "io" => FluidBoxProto.Both,
+        _ => null
+    };
+
+    /// <summary>Liste zur Nummer in <paramref name="prop"/>: 1-basiert, fehlt = 1, 0 = keine.</summary>
+    private static List<string>? pick(List<List<string>> known, JsonElement e, string prop) {
+        int i = (int)num(e, prop, 1);
+        return i > 0 && i <= known.Count ? known[i - 1] : null;
+    }
+
+    private static List<List<string>> lists(JsonElement root, string kind) {
+        List<List<string>> list = new();
+        if(!root.TryGetProperty("sets", out JsonElement sets) || sets.ValueKind != JsonValueKind.Object
+            || !sets.TryGetProperty(kind, out JsonElement arr) || arr.ValueKind != JsonValueKind.Array) return list;
+        // Eine leere Lua-Tabelle kommt als {} an, zaehlt aber als eigene Nummer.
+        foreach(JsonElement e in arr.EnumerateArray()) {
+            list.Add(e.ValueKind == JsonValueKind.Array ? e.EnumerateArray().Select(s => s.GetString() ?? "").ToList() : new());
+        }
+        return list;
+    }
+
+    private static IEnumerable<JsonElement> objects(JsonElement e, string prop) =>
+        e.TryGetProperty(prop, out JsonElement arr) && arr.ValueKind == JsonValueKind.Array
+            ? arr.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.Object) : Enumerable.Empty<JsonElement>();
+
+    private static List<string> strings(JsonElement e, string prop) {
+        List<string> list = new();
+        if(e.TryGetProperty(prop, out JsonElement arr) && arr.ValueKind == JsonValueKind.Array) {
+            foreach(JsonElement s in arr.EnumerateArray()) {
+                if(s.ValueKind == JsonValueKind.String) list.Add(s.GetString()!);
+            }
+        }
+        return list;
+    }
+
+    private static TileOffset? offset(JsonElement e, string prop) =>
+        e.TryGetProperty(prop, out JsonElement v) && v.ValueKind == JsonValueKind.Array && v.GetArrayLength() == 2
+            ? new TileOffset(v[0].GetDouble(), v[1].GetDouble()) : null;
+
+    private static string? str(JsonElement e, string prop) =>
+        e.TryGetProperty(prop, out JsonElement v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static double num(JsonElement e, string prop, double fallback = 0) => numOrNull(e, prop) ?? fallback;
+
+    private static double? numOrNull(JsonElement e, string prop) =>
+        e.TryGetProperty(prop, out JsonElement v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+
+    private static bool flag(JsonElement e, string prop) =>
+        e.TryGetProperty(prop, out JsonElement v) && v.ValueKind == JsonValueKind.True;
 }
 
 public sealed record ResourceProto {

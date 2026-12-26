@@ -7,5 +7,10 @@
   <ItemGroup>
     <!-- Stationsmodule fuer den Blueprint-Generator, siehe StationBlockBuilder. -->
     <EmbeddedResource Include="Blueprints\station-block.json" LogicalName="station-block.json" />
+    <!-- Verbrenner, Entlueftung und Schluckloch, siehe DrainCatalog. -->
+    <EmbeddedResource Include="Blueprints\drain-modules.json" LogicalName="drain-modules.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Fdash.Tests" />
   </ItemGroup>
 </Project>

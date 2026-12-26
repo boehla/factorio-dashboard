@@ -107,11 +107,56 @@ export interface BlockStation {
   type: string;
   role: "deliver" | "request";
   station: string;
+  /** So warm muss das Fluid laut Rezept mindestens sein. */
+  minTemperature: number | null;
   choices: { name: string; trains: number }[];
   included: boolean;
+  /** Haltestellen im Block, mehr als eine bei großen Mengen. */
+  stops: number;
   train: boolean;
   onSite: boolean;
   noTrain: "delivery" | "no_supplier" | "long_train" | null;
+}
+
+/** block: Zug holt es, voll = Stillstand. overflow: Überschuss wird vernichtet. drain: alles wird vernichtet. */
+export type ByproductMode = "block" | "overflow" | "drain";
+
+export interface WareFlow {
+  item: string;
+  type: string;
+  role: "deliver" | "request";
+  perMin: number;
+  stations: number;
+  byproduct: boolean;
+  mode: ByproductMode | null;
+  modes: ByproductMode[];
+  /** Brennstoff der Maschinen oder dessen Asche, nicht Teil des Rezepts. */
+  fuel: boolean;
+}
+
+export interface BuildingChoice {
+  name: string;
+  width: number;
+  height: number;
+  buildable: boolean;
+  craftsPerMin: number;
+  module: string | null;
+  moduleCount: number;
+}
+
+export interface ProductionPlan {
+  machines: number;
+  building: string;
+  buildings: BuildingChoice[];
+  ok: boolean;
+  failure: string | null;
+  failureItem: string | null;
+  fits: number | null;
+  /** Unter 1: mehr Inserter passen nicht an die Maschinen, so weit laufen sie. */
+  load: number;
+  flows: WareFlow[];
+  rows: number;
+  powerW: number;
 }
 
 export interface StationBlockPlan {
@@ -120,7 +165,9 @@ export interface StationBlockPlan {
   stations: BlockStation[];
   /** false: der Mod meldet keine Zuggruppen, die Namen folgen nur dem Schema. */
   trainDataKnown: boolean;
-  error: "no_stations" | "too_many_stations" | null;
+  error: "no_stations" | "too_many_stations" | "no_layout" | null;
+  /** null, wenn nur Stationen gefragt waren. */
+  production: ProductionPlan | null;
   maxStations: number;
   trains: number;
   entities: number;
@@ -134,6 +181,10 @@ export interface BlueprintRequest {
   trains: boolean;
   include: Record<string, boolean>;
   names: Record<string, string>;
+  /** 0 = nur Stationen. */
+  machines: number;
+  building?: string;
+  byproducts: Record<string, ByproductMode>;
 }
 
 /** Antwort des Mods, wenn ein Blueprint ins Spiel geschickt wurde. */

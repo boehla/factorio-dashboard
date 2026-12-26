@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ItemIcon } from "../ItemIcon";
 import { RichText } from "../RichText";
 
@@ -14,6 +14,7 @@ interface Entity {
   orientation?: number;
   station?: string;
   type?: string;
+  recipe?: string;
   items?: { id: { name: string }; items: { in_inventory?: { count?: number }[] } }[];
 }
 interface Blueprint {
@@ -44,7 +45,9 @@ const RAILS: Record<string, Record<number, [number, number, number, number]>> = 
   }
 };
 
-interface Kind { label: string; color: string; w: number; h: number; arrow?: boolean }
+interface Kind { label: string; color: string; w: number; h: number; arrow?: boolean; text?: boolean }
+/** Das Gebäude des Rezepts; seine Größe steht nicht im Blueprint. */
+export interface PreviewMachine { name: string; width: number; height: number }
 const kind = (label: string, color: string, w = 1, h = 1, arrow = false): Kind => ({ label, color, w, h, arrow });
 const STOP = kind("Haltestelle", "#ef4444", 2, 2);
 const LOCO = kind("Lok", "#f8fafc", 2, 6);
@@ -52,6 +55,7 @@ const WAGON = kind("Waggon", "#94a3b8", 2, 6);
 const BELT = kind("Belt", "#ca8a04", 1, 1, true);
 const UNDER = kind("Unterirdisches Belt", "#854d0e", 1, 1, true);
 const PIPE = kind("Rohr", "#3b82f6");
+const INSERTER = kind("Inserter", "#4ade80", 1, 1, true);
 const COMBINATOR = kind("Combinator", "#fb923c", 1, 2);
 const KINDS: Record<string, Kind> = {
   "train-stop": STOP,
@@ -61,7 +65,16 @@ const KINDS: Record<string, Kind> = {
   "transport-belt": BELT,
   "underground-belt": UNDER,
   "splitter": kind("Splitter", "#ea580c", 2, 1, true),
-  "inserter": kind("Inserter", "#4ade80", 1, 1, true),
+  "inserter": INSERTER,
+  "burner-inserter": INSERTER,
+  "fast-inserter": { ...INSERTER, label: "Schneller Inserter", color: "#38bdf8" },
+  "long-handed-inserter": { ...INSERTER, label: "Langer Inserter", color: "#f87171" },
+  "requester-chest": kind("Anforderungskiste", "#2563eb"),
+  "py-burner": { ...kind("Verbrenner", "#b45309", 3, 3), text: true },
+  "wpu-mk01": { ...kind("Holzverarbeitung", "#4d7c0f", 6, 6), text: true },
+  "py-gas-vent": kind("Entlüftung", "#a78bfa"),
+  "py-sinkhole": { ...kind("Schluckloch", "#7c3aed", 3, 3), text: true },
+  "py-overflow-valve": kind("Überlaufventil", "#e879f9", 1, 1, true),
   "pipe": PIPE,
   "pipe-to-ground": { ...PIPE, label: "Unterirdisches Rohr", color: "#1d4ed8" },
   "pump": kind("Pumpe", "#22d3ee", 1, 2, true),
@@ -78,30 +91,29 @@ const KINDS: Record<string, Kind> = {
   "constant-combinator": { ...COMBINATOR, h: 1 }
 };
 const OTHER = kind("Sonstiges", "#e2e8f0");
-const kindOf = (e: Entity) => KINDS[e.name] ?? OTHER;
+type KindOf = (e: Entity) => Kind;
 
 /** Breite und Hoehe nach der Drehung; Zuege haben statt einer Richtung einen Winkel. */
-function size(e: Entity): [number, number] {
-  const k = kindOf(e);
+function size(e: Entity, k: Kind): [number, number] {
   const quarter = e.orientation != null ? Math.round(e.orientation * 4) : Math.round((e.direction ?? 0) / 4);
   return quarter % 2 === 1 ? [k.h, k.w] : [k.w, k.h];
 }
 
-function Shape({ e }: { e: Entity }) {
+function Shape({ e, k }: { e: Entity; k: Kind }) {
   const { x, y } = e.position;
   const rail = RAILS[e.name];
   if(rail) {
     const [ax, ay, bx, by] = rail[(e.direction ?? 0) % (e.name.startsWith("curved") ? 16 : 8)] ?? [0, 0, 0, 0];
     return <line x1={x + ax} y1={y + ay} x2={x + bx} y2={y + by} stroke="#6b7280" strokeWidth={0.7} strokeLinecap="round" />;
   }
-  const k = kindOf(e);
-  const [w, h] = size(e);
+  const [w, h] = size(e, k);
   // Ein Inserter zeigt im Blueprint dorthin, wo er greift; der Pfeil soll zeigen, wohin er legt.
-  const turn = ((e.direction ?? 0) + (e.name === "inserter" ? 8 : 0)) * 22.5;
+  const turn = ((e.direction ?? 0) + (e.name.endsWith("inserter") ? 8 : 0)) * 22.5;
   return (
     <g>
       <rect x={x - w / 2 + 0.06} y={y - h / 2 + 0.06} width={w - 0.12} height={h - 0.12} rx={0.15} fill={k.color} />
       {k.arrow && <path d="M0,-0.38 L0.28,0.22 L-0.28,0.22 Z" fill="#0b1220" transform={`translate(${x} ${y}) rotate(${turn})`} />}
+      {k.text && <text x={x} y={y + 0.3} fontSize={Math.min(0.9, w / 7)} fill="#f8fafc" textAnchor="middle">{e.name}</text>}
     </g>
   );
 }
@@ -115,12 +127,16 @@ const PAD = 3;
 const LABEL_GAP = 16;
 interface View { x: number; y: number; w: number; h: number }
 
-export function BlueprintPreview({ text }: { text: string }) {
+export function BlueprintPreview({ text, machine }: { text: string; machine?: PreviewMachine }) {
   const [bp, setBp] = useState<Blueprint | null>(null);
   const [failed, setFailed] = useState(false);
   const [hover, setHover] = useState<Entity | null>(null);
   const [view, setView] = useState<View | null>(null);
   const [wires, setWires] = useState(false);
+  const { name = "", width = 1, height = 1 } = machine ?? {};
+  const kindOf = useCallback<KindOf>(
+    e => e.name === name ? { ...kind("Maschine", "#475569", width, height), text: true } : KINDS[e.name] ?? OTHER,
+    [name, width, height]);
   const svg = useRef<SVGSVGElement>(null);
   const drag = useRef<{ x: number; y: number; view: View } | null>(null);
 
@@ -144,8 +160,8 @@ export function BlueprintPreview({ text }: { text: string }) {
   const shapes = useMemo(() => {
     if(!bp) return null;
     const layer = (e: Entity) => RAILS[e.name] ? 0 : e.orientation != null ? 2 : 1;
-    return [...bp.entities].sort((a, b) => layer(a) - layer(b)).map(e => <Shape key={e.entity_number} e={e} />);
-  }, [bp]);
+    return [...bp.entities].sort((a, b) => layer(a) - layer(b)).map(e => <Shape key={e.entity_number} e={e} k={kindOf(e)} />);
+  }, [bp, kindOf]);
   const lines = useMemo(() => {
     if(!bp) return null;
     const at = new Map(bp.entities.map(e => [e.entity_number, e.position]));
@@ -202,7 +218,7 @@ export function BlueprintPreview({ text }: { text: string }) {
     }
     const p = toWorld(ev.clientX, ev.clientY, current);
     const hits = bp.entities.filter(e => {
-      const [w, h] = RAILS[e.name] ? [2, 2] : size(e);
+      const [w, h] = RAILS[e.name] ? [2, 2] : size(e, kindOf(e));
       return Math.abs(e.position.x - p.x) <= w / 2 && Math.abs(e.position.y - p.y) <= h / 2;
     });
     setHover(hits.find(e => !RAILS[e.name]) ?? hits[0] ?? null);
@@ -245,7 +261,7 @@ export function BlueprintPreview({ text }: { text: string }) {
           </text>
         ))}
         {hover && (() => {
-          const [w, h] = RAILS[hover.name] ? [2, 2] : size(hover);
+          const [w, h] = RAILS[hover.name] ? [2, 2] : size(hover, kindOf(hover));
           return <rect x={hover.position.x - w / 2} y={hover.position.y - h / 2} width={w} height={h}
             fill="none" stroke="#fff" strokeWidth={0.25} pointerEvents="none" />;
         })()}
@@ -255,11 +271,12 @@ export function BlueprintPreview({ text }: { text: string }) {
           <>
             <ItemIcon name={hover.name} size={14} />{hover.name} bei {hover.position.x} | {hover.position.y}
             {hover.direction != null && `, Richtung ${hover.direction}`}
+            {hover.recipe && `, Rezept ${hover.recipe}`}
             {hover.station && <>, <RichText text={hover.station} size={14} /></>}
             {schedule && <>, fährt {schedule.records.map((r, i) => (
               <span key={i}>{i > 0 && " → "}<RichText text={r.station} size={14} /></span>
             ))}</>}
-            {hover.items?.map(i => `, ${i.items.in_inventory?.[0]?.count ?? 1} × ${i.id.name}`)}
+            {hover.items?.map(i => `, ${i.items.in_inventory?.reduce((n, slot) => n + (slot.count ?? 1), 0) ?? 1} × ${i.id.name}`)}
           </>
         ) : <span className="text-gray-500">Zeige auf ein Teil für Details. Mausrad zoomt, Ziehen verschiebt.</span>}
       </div>

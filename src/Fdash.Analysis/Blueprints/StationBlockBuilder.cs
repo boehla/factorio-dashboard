@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Fdash.Analysis.Blueprints.Layout;
 
 namespace Fdash.Analysis.Blueprints;
 
@@ -36,6 +37,9 @@ public sealed class StationBlockBuilder {
     // als die 45, unter denen die Interrupts tanken schicken, aber nicht viel mehr.
     private const int startFuel = 50;
     private const string pole = "medium-electric-pole";
+    private const string pipeToGround = "pipe-to-ground";
+    // Erste Spalte rechts der Schleifengleise und ihrer Signale.
+    private const int rightOfLoops = 89;
     private const double poleReach = 9;
     private const int copperWire = 5;
     // Factorio 2.1.28, der Stand der Module.
@@ -50,25 +54,85 @@ public sealed class StationBlockBuilder {
     private readonly List<(int Id, double X, double Y)> poles = new List<(int, double, double)>();
     private readonly JsonArray schedules = new JsonArray();
     private readonly JsonArray couplings = new JsonArray();
+    private readonly bool production;
+    private readonly bool[,] taken = new bool[cellSize, cellSize];
+    private List<int>? heights;
+
+    /// <param name="production">
+    /// Der Block bekommt auch Maschinen: Belts und Rohre der Stationen enden dann gleich rechts der Schleifen,
+    /// damit der <see cref="BlockLayouter"/> dort anschliessen kann.
+    /// </param>
+    public StationBlockBuilder(bool production = false) {
+        this.production = production;
+    }
 
     public int EntityCount => entities.Count;
 
     /// <summary>Haengt eine Station unten an; die Reihenfolge der Aufrufe ist die Reihenfolge im Block.</summary>
     public void Add(BlockStation station, BlockTrain? train) => slots.Add((station, train));
 
-    public JsonObject Build(string label, string icon, string iconType) {
+    private void placeStations() {
+        if(heights != null) return;
+        heights = new List<int>();
         placeModule("base", 0, 0, null);
         int y = lowestStopY;
-        List<int> heights = new List<int>();
         for(int i = slots.Count - 1; i >= 0; i--) {
             heights.Insert(0, y);
             y -= slots[i].Station.Type == "fluid" ? gapAboveFluid : gapAboveItem;
         }
         for(int i = 0; i < slots.Count; i++) {
             BlockStation s = slots[i].Station;
-            placeModule((s.Role == BlockStation.Deliver ? "deliver" : "request") + (s.Type == "fluid" ? "Fluid" : "Item"),
-                stopX, heights[i], s);
-            if(slots[i].Train != null) placeTrain(slots[i].Train!, heights[i]);
+            bool deliver = s.Role == BlockStation.Deliver, fluid = s.Type == "fluid";
+            placeModule((deliver ? "deliver" : "request") + (fluid ? "Fluid" : "Item"), stopX, heights[i], s);
+            // Gegenstueck zum Tunnel unter den Schleifengleisen; ohne Maschinen setzt es der Benutzer selbst.
+            if(production && deliver && fluid) {
+                append(new JsonObject { ["name"] = pipeToGround, ["position"] = position(90.5, heights[i] + 5.5), ["direction"] = 4 });
+                taken[90, heights[i] + 5] = true;
+            }
+        }
+    }
+
+    /// <summary>Was rechts und oberhalb der Stationen frei ist und wo ihre Belts und Rohre ankommen.</summary>
+    /// <param name="stops">Dieselben Haltestellen, die mit <see cref="Add"/> angehaengt wurden.</param>
+    internal Ground Survey(IReadOnlyList<Stop> stops) {
+        placeStations();
+        List<Terminal> terminals = new List<Terminal>();
+        for(int i = 0; i < stops.Count; i++) {
+            LayoutWare w = stops[i].Ware;
+            Tile at = w.Fluid ? new Tile(91, heights![i] + 5)
+                : w.Output ? new Tile(99, heights![i] + 5) : new Tile(rightOfLoops, heights![i] + 4);
+            terminals.Add(new Terminal(stops[i], at));
+            // Die Luecken zwischen den Pufferkisten gehoeren der Station, auch wenn dort noch ein Rohr durchpasste.
+            if(!w.Fluid && w.Output) {
+                for(int x = rightOfLoops; x < 100; x++) for(int y = 4; y <= 10; y++) taken[x, heights![i] + y] = true;
+            }
+        }
+        return new Ground {
+            Taken = taken,
+            TopLimit = (heights!.Count > 0 ? heights[0] : lowestStopY) - 4,
+            Terminals = terminals,
+            Poles = poles.Select(p => (p.X, p.Y)).ToList()
+        };
+    }
+
+    /// <summary>Uebernimmt die fertig gerechneten Maschinen, Belts und Rohre.</summary>
+    internal void AddProduction(LayoutResult layout) {
+        int first = entities.Count + 1;
+        foreach(LayoutWire w in layout.Wires) wires.Add((first + w.A, w.PortA, first + w.B, w.PortB));
+        foreach(LayoutEntity p in layout.Entities) {
+            JsonObject e = p.Extra?.DeepClone().AsObject() ?? new JsonObject();
+            e["name"] = p.Name;
+            e["position"] = position(p.X, p.Y);
+            if(p.Direction != 0) e["direction"] = p.Direction;
+            int id = append(e);
+            if(p.Name == pole) poles.Add((id, p.X, p.Y));
+        }
+    }
+
+    public JsonObject Build(string label, string icon, string iconType) {
+        placeStations();
+        for(int i = 0; i < slots.Count; i++) {
+            if(slots[i].Train != null) placeTrain(slots[i].Train!, heights![i]);
         }
         connectPoles();
 
@@ -103,6 +167,8 @@ public sealed class StationBlockBuilder {
             string kind = (string)e["name"]!;
             double x = (double)e["position"]!["x"]! + dx, y = (double)e["position"]!["y"]! + dy;
             int direction = e["direction"] == null ? 0 : (int)e["direction"]!;
+            if(production && station != null && station.Role == BlockStation.Request
+                && x > (station.Type == "fluid" ? 91 : rightOfLoops)) continue;
 
             // Benachbarte Module teilen sich Gleise und Masten.
             (string, double, double, int) key = (kind, x, y, direction);
@@ -117,9 +183,25 @@ public sealed class StationBlockBuilder {
             }
             ids[id] = placed[key] = append(e);
             if(kind == pole) poles.Add((ids[id], x, y));
+            occupy(kind, x, y, direction);
         }
         foreach(JsonNode? w in module["wires"]!.AsArray()) {
             wires.Add((ids[(int)w![0]!], (int)w[1]!, ids[(int)w[2]!], (int)w[3]!));
+        }
+    }
+
+    // Nur grob: Der Layouter baut ohnehin nicht zwischen den Gleisen, hier geht es um deren Raender.
+    private void occupy(string kind, double x, double y, int direction) {
+        double w = 1, h = 1;
+        if(kind.StartsWith("curved-rail", StringComparison.Ordinal)) w = h = 4;
+        else if(kind == "straight-rail" || kind == "train-stop") w = h = 2;
+        else if(kind == "storage-tank" || kind == "py-ze") w = h = 3;
+        else if(kind == "splitter") (w, h) = direction % 8 == 4 ? (1, 2) : (2, 1);
+        else if(kind == "pump" || kind.EndsWith("-combinator", StringComparison.Ordinal)) w = h = 2;
+        for(int i = (int)Math.Floor(x - w / 2); i < x + w / 2; i++) {
+            for(int j = (int)Math.Floor(y - h / 2); j < y + h / 2; j++) {
+                if(i >= 0 && j >= 0 && i < cellSize && j < cellSize) taken[i, j] = true;
+            }
         }
     }
 

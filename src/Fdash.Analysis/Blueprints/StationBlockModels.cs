@@ -8,6 +8,12 @@ public sealed class StationBlockOptions {
     public IReadOnlyDictionary<string, bool> Include { get; init; } = new Dictionary<string, bool>();
     /// <summary>Ein anderer Stationsname als der vorgeschlagene.</summary>
     public IReadOnlyDictionary<string, string> Names { get; init; } = new Dictionary<string, string>();
+    /// <summary>So viele Maschinen samt Belts und Rohren mit einplanen; 0 = nur die Stationen.</summary>
+    public int Machines { get; init; }
+    /// <summary>Gebaeude fuer das Rezept, null = Vorauswahl.</summary>
+    public string? Building { get; init; }
+    /// <summary>Ware -&gt; <see cref="ByproductModes"/>.</summary>
+    public IReadOnlyDictionary<string, string> Byproducts { get; init; } = new Dictionary<string, string>();
 }
 
 /// <summary>Ein Stationsname, der fuer die Ware in Frage kommt, und wie viele Zuege ihn anfahren.</summary>
@@ -22,9 +28,15 @@ public sealed class BlockStation {
     public string Type { get; init; } = "item";
     /// <summary>deliver = Produkt geht ins Zugnetz, request = Zutat kommt in den Block.</summary>
     public string Role { get; init; } = Request;
+    /// <summary>So warm muss das Fluid laut Rezept mindestens sein, und waermer darf es nicht sein. Bei einem
+    /// Produkt steht in beiden, wie warm es herauskommt.</summary>
+    public double? MinTemperature { get; init; }
+    public double? MaxTemperature { get; init; }
     public string Station { get; set; } = "";
     public List<StationChoice> Choices { get; set; } = new List<StationChoice>();
     public bool Included { get; set; }
+    /// <summary>Haltestellen im Block; mehr als eine, wenn ein Belt oder ein Bahnsteig nicht reicht.</summary>
+    public int Stops { get; set; } = 1;
     public bool Train { get; set; }
     /// <summary>Entsteht laut Markierung immer vor Ort und braucht deshalb keine Station.</summary>
     public bool OnSite { get; set; }
@@ -38,8 +50,10 @@ public sealed class StationBlockPlan {
     public List<BlockStation> Stations { get; init; } = new List<BlockStation>();
     /// <summary>False: ohne Zuggruppen sind die Stationsnamen nur nach Schema geraten.</summary>
     public bool TrainDataKnown { get; init; }
-    /// <summary>no_stations | too_many_stations, dann gibt es keinen Blueprint.</summary>
+    /// <summary>no_stations | too_many_stations | no_layout, dann gibt es keinen Blueprint.</summary>
     public string? Error { get; set; }
+    /// <summary>Der Versuch, die Maschinen zu setzen; null, wenn nur Stationen gefragt waren.</summary>
+    public BlockProduction? Production { get; set; }
     public int MaxStations { get; init; }
     public int Trains { get; set; }
     public int Entities { get; set; }

@@ -67,7 +67,8 @@ public static class MetricExtractor {
 
     private static void extractLogistics(string saveId, long ts, JsonElement root, List<Sample> outp) {
         string surface = str(root, "surface");
-        if(!root.TryGetProperty("networks", out JsonElement nets)) return;
+        // Ohne Netze schreibt der Mod {} statt [], Lua kennt da keinen Unterschied.
+        if(!root.TryGetProperty("networks", out JsonElement nets) || nets.ValueKind != JsonValueKind.Array) return;
         foreach(JsonElement n in nets.EnumerateArray()) {
             string labels = $"surface={surface},network={num(n, "id")}";
             if(n.TryGetProperty("logistic_robots", out JsonElement lr)) {

@@ -1,4 +1,18 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.6.0
+Date: 2026-12-27
+  Features:
+    - The prototype export now describes crafting machines completely: size, rotation and
+      flipping, energy source and fuel, allowed modules, built-in speed and productivity
+      bonus, fixed recipe, and every fluid box with the position and direction of its pipe
+      connections. The dashboard uses it to lay out machines, inserters and pipes in
+      generated blueprints.
+    - New export sections for logistic parts (inserters, belts, undergrounds, splitters,
+      pipes, tanks, pumps, valves, power poles, chests), modules and fluids. Items now carry
+      stack size, fuel value, fuel categories and what is left after burning.
+    - Recipes now contain fixed fluid box numbers, fluid temperatures and the product amounts
+      that productivity does not multiply.
+---------------------------------------------------------------------------------------------------
 Version: 0.5.0
 Date: 2026-12-26
   Features:

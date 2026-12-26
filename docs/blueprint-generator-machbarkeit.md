@@ -3,8 +3,9 @@
 Stand: 26.12.2026, Factorio 2.1.28, Pyanodons, Save `pY.zip` vom 25.12.2026 23:37.
 Untersucht auf einer isolierten Kopie des Saves.
 
-**Stufe 1 ist eingebaut** (Mod ab 0.5.0): Knopf „Blueprint“ in der Bauliste, Code in `src/Fdash.Analysis/Blueprints`.
-Der Text unten ist der Stand der Untersuchung davor. Was seitdem entschieden und geprüft wurde, steht in Abschnitt 8.
+**Stufe 1 und Stufe 2 sind eingebaut** (Mod ab 0.5.0 bzw. 0.6.0): Knopf „Blueprint“ in der Bauliste, Code in
+`src/Fdash.Analysis/Blueprints`. Der Text in den Abschnitten 1 bis 7 ist der Stand der Untersuchung davor. Was seitdem
+entschieden und geprüft wurde, steht in Abschnitt 8 (Stufe 1) und Abschnitt 9 (Stufe 2).
 
 ## Kurzfassung
 
@@ -337,3 +338,71 @@ namens „Dashboard“ dort liegen. Andere Einträge bleiben unberührt.
 
 **Nicht geprüft:** dichter Verkehr über längere Zeit und die Übergabe in die Hand an einen verbundenen Spieler
 (nur mit nachgestelltem Spieler).
+
+---
+
+## 9. Umsetzung von Stufe 2
+
+Haken „Maschinen einplanen“ im Blueprint-Fenster. Eingabe: Rezept, Zahl der Maschinen, Gebäude (vorgeschlagen wird das
+kleinste baubare), je Nebenprodukt die Behandlung. Ergebnis: ein vollständiger Block oder ein Grund, warum es nicht
+geht, samt der größten Zahl an Maschinen, die noch passt.
+
+**Aufbau eines Blocks**
+
+- Stationen wie in Stufe 1. Mengen über 14,4 Items/s (12 Inserter) bekommen eine zweite Station.
+- Rechts davon Maschinenreihen, die am rechten Rand beginnen und nach links wachsen. Links bleibt Platz: erst wenige
+  Maschinen bauen, später verlängern.
+- Je Reihe bis zu vier Belts, also zwei je Seite. Den äußeren bedienen lange Inserter. Ein Belt trägt eine Ware oder je
+  Spur eine.
+- Fluide laufen in unterirdischen Rohren. Benachbarte Maschinen bekommen einen Abstand, wenn sich sonst Anschlüsse
+  verschiedener Fluide berühren würden.
+- Verbrenner bekommen eine Brennstoff-Station. Gewählt wird, was das Netz liefert, sonst Holz.
+- Reicht der Platz für Inserter nicht, probiert der Planer andere baubare Gebäude, danach eine geringere Auslastung.
+  Das Fenster zeigt sie an.
+
+**Nebenprodukte**
+
+| Art | Verhalten |
+|---|---|
+| Zug (Standard) | Eigene Lieferstation. Ist sie voll, stehen die Maschinen. |
+| Überlauf | Lieferstation, nur der Überschuss geht in Burner, Gas Vent oder Sinkhole. |
+| Abfluss | Keine Station, alles wird vernichtet. Standard für die Asche der Verbrenner. |
+
+Burner stehen immer paarweise und räumen sich gegenseitig die Asche aus, wie im Save. Ihr Holz entsteht vor Ort aus
+`log` aus einer Requester-Kiste. 553 Items lassen sich nicht verbrennen (Brennstoffe, volle Fässer), dort gibt es nur
+den Zug.
+
+**Grenzen**
+
+- Eine Zelle, ein Rezept, höchstens 10 Stationen, gelbe Belts.
+- Höchstens vier Belts je Reihe. Zu viele feste Waren sind der häufigste Grund für „geht nicht“
+  (Science-Packs, `advanced-circuit`, `mechanical-parts-01`).
+- Eine feste Zutat, die im Block selbst entsteht, geht nicht. Für ein Fluid endet stattdessen ein offenes Rohr am
+  Blockrand.
+- Keine Gebäude mit Wärmeanschluss oder besonderen Rohren.
+- Mehr Fluid, als die Pumpe einer Station schafft (12.000/s), lehnt der Planer ab.
+
+**Geprüft**
+
+Alle Blöcke wurden in Testinstanzen (Factorio 2.1.28, dieselben Mods, Forschungsstand des Saves) aus dem String gebaut.
+Die Waggons an den echten Stationsmodulen füllt und leert ein Skript. Gemessen wurden Laufzeit jeder Maschine,
+Ausstoß an der Lieferstation, Strom und falsche Waren auf Belts und in Rohren.
+
+| Prüfung | Ergebnis |
+|---|---|
+| 417 Aufträge aus Rezepten des Saves mit 4 bis 14 Maschinen | 364 gehen auf, 53 mit Grund abgelehnt |
+| 420 zufällige Rezepte | 213 gehen auf. Häufigster Grund für „geht nicht“: zu viele feste Waren (138) |
+| Alle 751 erzeugten Blöcke ohne Spiel | keine Überlappung, kein falsch gepaarter Tunnel |
+| Im Spiel: 234 Blöcke mit 4 und 8 Maschinen | auf Soll, einer knapp darunter |
+| Im Spiel: 116 Blöcke mit Überlauf oder Abfluss | auf Soll, einer knapp darunter (`sb-pulp-02`, 149 statt 160/min); Überschuss wird erst bei voller Station vernichtet |
+| Im Spiel: rund 250 zufällige Rezepte | nach Korrekturen auf Soll, bis auf die Fälle unten |
+| Save-Kopie mit echten Zügen: `stone-wool`, `sand-washing`, `fungal-substrate-02` | Zutaten kommen an, alle Maschinen arbeiten |
+
+Die Spieltests haben mehrere Fehler gezeigt, die jetzt behoben sind: eingebauter Tempoabzug der Tier- und
+Pflanzengebäude, Module, die ein bestimmtes Rezept nicht annimmt, und zu wenige Inserter an vollen Ausgabe-Belts.
+
+**Nicht abschließend geprüft**
+
+- Produkte, die seltener als einmal je Testlauf fallen (`plutonium-shuffle-1`, `cottongut-mk02`): Die Maschinen laufen,
+  der Inserter für das seltene Produkt hatte im Test aber nichts zu tun.
+- Dichter Zugverkehr über längere Zeit. Mit echten Zügen liefen nur die drei Blöcke oben.

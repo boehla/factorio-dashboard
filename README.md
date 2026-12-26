@@ -25,6 +25,11 @@ Each entry can be turned into a blueprint of its train stations, trains included
 (0.5.0 or later) put it into your hand or into the game library. The block layout is a 128×128 city block with an
 existing rail ring.
 
+With mod 0.6.0 the blueprint can also hold the production itself: enter a number of machines, and the server lays out
+machines, belts, inserters, pipes, byproduct disposal and power. If the block does not fit, the dialog says why
+and how many machines would. Byproducts leave by train unless you choose overflow or full disposal. The machine rows
+grow in one direction, so you can build a few machines first and extend them later.
+
 Machine status grouped by bottleneck, ore patches with remaining lifetime, and the train network:
 
 | Machines | Resources | Trains |

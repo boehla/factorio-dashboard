@@ -78,6 +78,9 @@ public sealed class SupplyChainService : IHostedService {
 
     // In-memory train cache, refreshed on every stations snapshot
     private readonly Dictionary<string, TrainAvailabilityDto> trainCache = new();
+    // Ein Block mit Maschinen rechnet bis zu einigen Sekunden auf mehreren Kernen; immer nur einer.
+    private readonly SemaphoreSlim blueprintGate = new SemaphoreSlim(1);
+    private readonly List<(string Key, StationBlockPlan Plan)> recentBlueprints = new List<(string, StationBlockPlan)>();
 
     public SupplyChainService(IOptions<StorageOptions> storageOpts, PrototypeExporter proto, ISnapshotBus bus,
             SnapshotView view, TechLedger ledger) {
@@ -408,15 +411,47 @@ public sealed class SupplyChainService : IHostedService {
 
     /// <summary>Stations-Blueprint fuer ein Rezept, null wenn es das Rezept nicht gibt.</summary>
     /// <param name="item">Das Item, um das es geht; bei mehreren Produkten steht es oben.</param>
-    public async Task<StationBlockPlan?> BlueprintAsync(string surface, string recipe, string? item, StationBlockOptions options) {
+    /// <param name="asShown">Genau den Block, den die Vorschau zu dieser Anfrage zuletzt gezeigt hat.</param>
+    public async Task<StationBlockPlan?> BlueprintAsync(string surface, string recipe, string? item, StationBlockOptions options,
+            bool asShown, CancellationToken cancel) {
         if(!proto.Loaded || !proto.Recipes.TryGetValue(recipe, out RecipeProto? r)) return null;
+        string key = JsonSerializer.Serialize(new { surface, recipe, item, options });
+        await blueprintGate.WaitAsync(cancel);
+        try {
+            StationBlockPlan? shown = asShown ? recentBlueprints.LastOrDefault(b => b.Key == key).Plan : null;
+            if(shown != null) return shown;
+            StationBlockPlan plan = await planBlueprintAsync(surface, r, item, options, cancel);
+            recentBlueprints.RemoveAll(b => b.Key == key);
+            recentBlueprints.Add((key, plan));
+            if(recentBlueprints.Count > 20) recentBlueprints.RemoveAt(0);
+            return plan;
+        } finally {
+            blueprintGate.Release();
+        }
+    }
+
+    private async Task<StationBlockPlan> planBlueprintAsync(string surface, RecipeProto recipe, string? item, StationBlockOptions options,
+            CancellationToken cancel) {
         Dictionary<string, int> stations = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach(JsonProperty s in Json.Object(surfaceData("stations", surface), "stations")) {
             stations[s.Name] = Json.Int(s.Value, "stops");
         }
         TrainGroupIndex groups = new TrainGroupIndex(view.Get("train_groups")?.Data ?? default);
         Dictionary<string, HashSet<string>> flags = await loadFlagsAsync(surface);
-        return new StationBlockPlanner(groups, stations, flags[FlagOnSite]).Plan(r, item, options);
+        return new StationBlockPlanner(groups, stations, flags[FlagOnSite], productionCatalog(surface)).Plan(recipe, item, options, cancel);
+    }
+
+    /// <summary>Gebaeude, Belts und Inserter fuer den Blueprint-Generator, dazu was davon schon baubar ist.</summary>
+    private ProductionCatalog productionCatalog(string surface) {
+        RecipeIndex recipes = recipeIndex();
+        RecipeAvailability available = availability(recipes, RecipeQuery.MachinesFrom(surfaceData("assemblers", surface)), surface);
+        Dictionary<string, TrainItemInfo> provides = GetTrainAvailability(surface).Provides;
+        return new ProductionCatalog {
+            Crafters = proto.Crafters, Logistics = proto.Logistics, Modules = proto.Modules, Items = proto.Items, Fluids = proto.Fluids,
+            Recipes = proto.Recipes,
+            CanBuild = item => recipes.ProducedBy(item).Any(r => !RecipeIndex.IsDisposal(r) && available.TierOf(r) == RecipeTier.Available),
+            Suppliers = item => provides.TryGetValue(item, out TrainItemInfo? info) ? info.StationCount : 0
+        };
     }
 
     private static SupplyPlanChain toPlan(SupplyChainDto c) => new SupplyPlanChain {

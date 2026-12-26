@@ -219,21 +219,21 @@ app.MapGet("/api/supply-chain/build-list", async (string? surface, string? chain
 });
 
 // Stations-Blueprint fuer ein Rezept: Vorschau mit allen Namen und der fertige String.
-app.MapPost("/api/supply-chain/blueprint", async (HttpRequest req, SupplyChainService sc) => {
+app.MapPost("/api/supply-chain/blueprint", async (HttpRequest req, SupplyChainService sc, CancellationToken ct) => {
     BlueprintRequest? body = await req.ReadFromJsonAsync<BlueprintRequest>();
     if(body == null || string.IsNullOrWhiteSpace(body.Recipe)) return Results.BadRequest("recipe required");
-    StationBlockPlan? plan = await sc.BlueprintAsync(body.Surface ?? "nauvis", body.Recipe, body.Item, body.Options);
+    StationBlockPlan? plan = await sc.BlueprintAsync(body.Surface ?? "nauvis", body.Recipe, body.Item, body.Options, false, ct);
     return plan == null ? Results.NotFound() : Results.Json(plan);
 });
 
-// Derselbe Blueprint direkt ins Spiel. Er wird hier neu erzeugt statt entgegengenommen:
-// so kommt nur ins Spiel, was das Dashboard selbst gebaut hat.
+// Derselbe Blueprint direkt ins Spiel. Er wird nicht entgegengenommen, sondern liegt noch von der
+// Vorschau hier: so kommt nur ins Spiel, was das Dashboard selbst gebaut hat.
 app.MapPost("/api/supply-chain/blueprint/send", async (HttpRequest req, SupplyChainService sc, IGameControl game, CancellationToken ct) => {
     BlueprintRequest? body = await req.ReadFromJsonAsync<BlueprintRequest>();
     if(body == null || string.IsNullOrWhiteSpace(body.Recipe) || body.Target is not ("hand" or "library")) {
         return Results.BadRequest("recipe and target (hand | library) required");
     }
-    StationBlockPlan? plan = await sc.BlueprintAsync(body.Surface ?? "nauvis", body.Recipe, body.Item, body.Options);
+    StationBlockPlan? plan = await sc.BlueprintAsync(body.Surface ?? "nauvis", body.Recipe, body.Item, body.Options, true, ct);
     if(plan == null) return Results.NotFound();
     if(plan.Blueprint == null) return Results.Json(new { result = "rejected", reason = plan.Error });
     if(!game.Available) return Results.Json(new { result = "rejected", reason = "no_rcon" });
@@ -285,6 +285,10 @@ internal sealed record BlueprintRequest {
     public bool Trains { get; init; } = true;
     public Dictionary<string, bool>? Include { get; init; }
     public Dictionary<string, string>? Names { get; init; }
+    /// <summary>0 oder ohne Angabe = nur Stationen.</summary>
+    public int Machines { get; init; }
+    public string? Building { get; init; }
+    public Dictionary<string, string>? Byproducts { get; init; }
     /// <summary>Nur beim Senden: hand | library.</summary>
     public string? Target { get; init; }
     public string? Player { get; init; }
@@ -293,7 +297,10 @@ internal sealed record BlueprintRequest {
     public StationBlockOptions Options => new StationBlockOptions {
         Trains = Trains,
         Include = Include ?? new Dictionary<string, bool>(),
-        Names = Names ?? new Dictionary<string, string>()
+        Names = Names ?? new Dictionary<string, string>(),
+        Machines = Math.Max(0, Machines),
+        Building = Building,
+        Byproducts = Byproducts ?? new Dictionary<string, string>()
     };
 }
 

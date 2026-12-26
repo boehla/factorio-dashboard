@@ -3,9 +3,9 @@ import { useGraphMeta } from "./graphMeta";
 import type { BlueprintRequest, BlueprintSent, BuildListData, ItemFlag, RecipeIo, RecipeOption, StationBlockPlan, SupplyChain, SupplyNode } from "./types";
 
 // --- REST ---
-async function call<T>(url: string, method = "GET", body?: unknown): Promise<T> {
+async function call<T>(url: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   const r = await fetch(url, {
-    method,
+    method, signal,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
@@ -36,7 +36,7 @@ export const plannerApi = {
       + (chains ? `&chains=${chains.join(",")}` : "")),
   recipes: (item: string, surface: string) =>
     call<RecipeOption[]>(`${base}/recipes/${encodeURIComponent(item)}?surface=${encodeURIComponent(surface)}`),
-  blueprint: (req: BlueprintRequest) => call<StationBlockPlan>(`${base}/blueprint`, "POST", req),
+  blueprint: (req: BlueprintRequest, signal?: AbortSignal) => call<StationBlockPlan>(`${base}/blueprint`, "POST", req, signal),
   sendBlueprint: (req: BlueprintRequest, target: "hand" | "library", player?: string) =>
     call<BlueprintSent>(`${base}/blueprint/send`, "POST", { ...req, target, player }),
   setFlag: (surface: string, item: string, flag: ItemFlag, on: boolean) =>

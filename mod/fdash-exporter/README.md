@@ -40,7 +40,7 @@ costs nothing, because by then there is nothing left to compute.
 | --- | --- |
 | `index.json` | `{protocol, seq, tick, file}` — written **after** the snapshot |
 | `snapshot-0.json` … `snapshot-2.json` | rotating snapshots |
-| `prototypes.json` | one-shot export of recipes, items, resources, fluids |
+| `prototypes.json` | one-shot export of recipes, items, resources, fluids, crafting machines, logistic parts, modules |
 
 Read `index.json` first, then the file it names. Because writes rotate through three slots,
 a reader can never catch a half-written file.
