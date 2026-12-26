@@ -30,6 +30,8 @@ export interface AssemblerGroup {
 }
 
 // --- Supply Chain Planner ---
+export interface RecipeIo { name: string; type: string; amount: number }
+
 export interface SupplyChain {
   id: number;
   targetItem: string;
@@ -42,29 +44,173 @@ export interface SupplyChain {
   updatedAt: string;
 }
 
+// Woher das Rezept einer Stelle kommt: selbst gewaehlt, vom Zerlegen-Button
+// gesetzt, oder bewusst abweichend nur an dieser einen Stelle.
+export type SupplyOrigin = "manual" | "auto" | "detached";
+
 export interface SupplyNode {
   id?: number;
   itemName: string;
-  itemType: 'item' | 'fluid';
+  itemType: string;
   amountPerCraft: number;
-  source: 'local' | 'train' | 'ignore';
+  source: "local" | "train" | "ignore";
   childRecipe: string | null;
+  origin: SupplyOrigin;
   children: SupplyNode[];
+  state?: SupplyNodeState | null;
 }
 
-export interface TrainAvailability {
-  provides: Record<string, { itemType: string; stationCount: number }>;
-  requests: Record<string, { itemType: string; stationCount: number }>;
+export type SupplyStatus =
+  "train" | "onsite" | "running" | "ignored" | "ref" | "ready" | "waiting" | "research" | "mine" | "open";
+
+// Live vom Server berechnet, wird nie zurueckgeschickt.
+export interface SupplyNodeState {
+  status: SupplyStatus;
+  refPath: string | null; // "0.3.1", leer = Zielitem der Chain
+  cycle: boolean;
+  added: boolean;
+  stations: number;
+  machines: number;
+  tier: RecipeTier | null;
+  missing: string[];
+  techs: string[];
+  requiredPerMin: number | null;
+  reason: OpenReason | null;
+  note: string | null;
 }
+
+export type OpenReason = "mine" | "burnt" | "unplanned" | "unreachable" | "no_recipe";
+export type RecipeTier = "available" | "researchable" | "out_of_reach" | "locked";
 
 export interface RecipeOption {
   name: string;
   energy: number;
   category: string | null;
   allowProductivity: boolean;
-  isResearched: boolean;
-  isProducing: boolean;
+  standard: boolean;
+  disposal: boolean;
+  byproduct: boolean;
+  tier: RecipeTier;
+  techs: string[];
   machineCount: number;
-  ingredients: { name: string; type: string; amount: number }[];
-  products: { name: string; type: string; amount: number }[];
+  ingredients: RecipeIo[];
+  products: RecipeIo[];
 }
+
+export interface MachineEstimate {
+  building: string | null; count: number; measured: boolean; needsModules: boolean;
+}
+
+export interface BlockStation {
+  key: string;
+  item: string;
+  type: string;
+  role: "deliver" | "request";
+  station: string;
+  choices: { name: string; trains: number }[];
+  included: boolean;
+  train: boolean;
+  onSite: boolean;
+  noTrain: "delivery" | "no_supplier" | "long_train" | null;
+}
+
+export interface StationBlockPlan {
+  recipe: string;
+  label: string;
+  stations: BlockStation[];
+  /** false: der Mod meldet keine Zuggruppen, die Namen folgen nur dem Schema. */
+  trainDataKnown: boolean;
+  error: "no_stations" | "too_many_stations" | null;
+  maxStations: number;
+  trains: number;
+  entities: number;
+  blueprint: string | null;
+}
+
+export interface BlueprintRequest {
+  surface: string;
+  recipe: string;
+  item: string;
+  trains: boolean;
+  include: Record<string, boolean>;
+  names: Record<string, string>;
+}
+
+/** Antwort des Mods, wenn ein Blueprint ins Spiel geschickt wurde. */
+export interface BlueprintSent {
+  result: "ok" | "rejected";
+  where?: "hand" | "inventory" | "library";
+  reason?: string;
+  player?: string;
+  players?: string[];
+  label?: string;
+  replaced?: string;
+}
+
+export interface BuildVariant {
+  recipe: string;
+  status: "ready" | "waiting" | "research";
+  tier: RecipeTier;
+  standard: boolean;
+  missing: string[];
+  localOnly: string[];
+  cycle: string[];
+  techs: string[];
+  ingredients: RecipeIo[];
+  chains: number[];
+  places: number;
+  requiredPerMin: number | null;
+  machines: MachineEstimate | null;
+}
+
+export interface BuildEntry {
+  item: string;
+  type: string;
+  section: "ready" | "waiting" | "research" | "open";
+  reason: OpenReason | null;
+  note: string | null;
+  level: number;
+  unlocks: number;
+  later: boolean;
+  requestStations: number;
+  requiredPerMin: number | null;
+  chains: number[];
+  variants: BuildVariant[];
+}
+
+export interface SupplyDemand {
+  item: string;
+  type: string;
+  supply: "train" | "onsite" | "running";
+  stations: number;
+  machines: number;
+  requestStations: number;
+  noSource: boolean;
+  requiredPerMin: number | null;
+  producedPerMin: number;
+  consumedPerMin: number;
+  chains: number[];
+}
+
+export interface RequestedItem {
+  item: string; type: string; stations: number; machines: number; later: boolean; planned: boolean;
+}
+
+export interface ChainSummary {
+  id: number;
+  status: "open" | "train" | "onsite" | "running";
+  ready: number; waiting: number; research: number; open: number;
+}
+
+export interface BuildListData {
+  entries: BuildEntry[];
+  supplies: SupplyDemand[];
+  requested: RequestedItem[];
+  chains: ChainSummary[];
+  onSite: string[];
+  suggestions: { item: string; machines: number }[];
+  missingData: string[];
+  exactAvailability: boolean;
+}
+
+export type ItemFlag = "onsite" | "later" | "dismissed";

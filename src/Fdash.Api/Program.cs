@@ -1,4 +1,5 @@
 using Fdash.Analysis;
+using Fdash.Analysis.Blueprints;
 using Fdash.Collector;
 using Fdash.Core;
 using Fdash.Rcon;
@@ -54,6 +55,7 @@ builder.Services.AddSingleton<TrendCalculator>();
 builder.Services.AddSingleton<TrainWatcher>();
 builder.Services.AddSingleton<TechLedger>();
 builder.Services.AddSingleton<ProblemAnalyzer>();
+builder.Services.AddSingleton<IDerivedJob, TechLedgerJob>();
 builder.Services.AddSingleton<IDerivedJob, TrainDerivedJob>();
 builder.Services.AddSingleton<IDerivedJob, ProblemsDerivedJob>();
 
@@ -163,7 +165,7 @@ app.MapGet("/api/health", async (GameLink link, PrototypeExporter proto, Cancell
 app.MapGet("/api/supply-chain", async (SupplyChainService sc) => Results.Json(await sc.ListAsync()));
 
 app.MapGet("/api/supply-chain/{id:int}", async (int id, SupplyChainService sc) => {
-    var chain = await sc.GetAsync(id);
+    var chain = await sc.GetAnnotatedAsync(id);
     return chain == null ? Results.NotFound() : Results.Json(chain);
 });
 
@@ -184,8 +186,79 @@ app.MapPut("/api/supply-chain/{id:int}", async (int id, HttpRequest req, SupplyC
 app.MapPut("/api/supply-chain/{id:int}/nodes", async (int id, HttpRequest req, SupplyChainService sc) => {
     var body = await req.ReadFromJsonAsync<ReplaceNodesRequest>();
     if (body == null) return Results.BadRequest();
-    await sc.ReplaceNodesAsync(id, body.Nodes ?? new List<SupplyNodeDto>());
-    return Results.Json(new { updated = true });
+    await sc.ReplaceNodesAsync(id, body.Nodes ?? new List<SupplyNode>());
+    // Gleich mit neuem Zustand zurueck: eine Rezeptwahl aendert auch andere Zeilen.
+    SupplyChainDto? chain = await sc.GetAnnotatedAsync(id);
+    return chain == null ? Results.NotFound() : Results.Json(chain);
+});
+
+app.MapPost("/api/supply-chain/{id:int}/breakdown", async (int id, SupplyChainService sc) => {
+    SupplyChainDto? chain = await sc.GetAsync(id);
+    if(chain == null) return Results.NotFound();
+    List<string> missing = sc.MissingData(chain.Surface);
+    if(missing.Count > 0) {
+        return Results.Json(new { error = "game_data_missing", missing }, statusCode: StatusCodes.Status409Conflict);
+    }
+    BreakdownResult? result = await sc.BreakdownAsync(id);
+    return result == null ? Results.NotFound() : Results.Json(result);
+});
+
+// Bauliste ueber mehrere Chains; ohne `chains` ueber alle der Oberflaeche.
+app.MapGet("/api/supply-chain/build-list", async (string? surface, string? chains, SupplyChainService sc) => {
+    HashSet<int>? only = null;
+    if(chains != null) {
+        only = new HashSet<int>();
+        foreach(string part in chains.Split(',', StringSplitOptions.RemoveEmptyEntries)) {
+            if(int.TryParse(part, out int id)) only.Add(id);
+        }
+    }
+    BuildListResult? list = await sc.BuildListAsync(surface ?? "nauvis", only);
+    return list == null
+        ? Results.Json(new { error = "prototypes_not_loaded" }, statusCode: StatusCodes.Status503ServiceUnavailable)
+        : Results.Json(list);
+});
+
+// Stations-Blueprint fuer ein Rezept: Vorschau mit allen Namen und der fertige String.
+app.MapPost("/api/supply-chain/blueprint", async (HttpRequest req, SupplyChainService sc) => {
+    BlueprintRequest? body = await req.ReadFromJsonAsync<BlueprintRequest>();
+    if(body == null || string.IsNullOrWhiteSpace(body.Recipe)) return Results.BadRequest("recipe required");
+    StationBlockPlan? plan = await sc.BlueprintAsync(body.Surface ?? "nauvis", body.Recipe, body.Item, body.Options);
+    return plan == null ? Results.NotFound() : Results.Json(plan);
+});
+
+// Derselbe Blueprint direkt ins Spiel. Er wird hier neu erzeugt statt entgegengenommen:
+// so kommt nur ins Spiel, was das Dashboard selbst gebaut hat.
+app.MapPost("/api/supply-chain/blueprint/send", async (HttpRequest req, SupplyChainService sc, IGameControl game, CancellationToken ct) => {
+    BlueprintRequest? body = await req.ReadFromJsonAsync<BlueprintRequest>();
+    if(body == null || string.IsNullOrWhiteSpace(body.Recipe) || body.Target is not ("hand" or "library")) {
+        return Results.BadRequest("recipe and target (hand | library) required");
+    }
+    StationBlockPlan? plan = await sc.BlueprintAsync(body.Surface ?? "nauvis", body.Recipe, body.Item, body.Options);
+    if(plan == null) return Results.NotFound();
+    if(plan.Blueprint == null) return Results.Json(new { result = "rejected", reason = plan.Error });
+    if(!game.Available) return Results.Json(new { result = "rejected", reason = "no_rcon" });
+    try {
+        string answer = body.Target == "library"
+            ? await game.StoreBlueprintAsync(plan.Blueprint, ct)
+            : await game.GiveBlueprintAsync(plan.Blueprint, body.Player, ct);
+        // Ein aelterer Mod kennt die Funktion nicht; dann kommt eine Lua-Fehlermeldung zurueck.
+        if(!answer.StartsWith('{')) return Results.Json(new { result = "rejected", reason = "mod_too_old" });
+        return Results.Content(answer, "application/json");
+    } catch(Exception ex) when(ex is RconException or IOException or System.Net.Sockets.SocketException) {
+        app.Logger.LogWarning(ex, "Sending a blueprint to the game failed");
+        return Results.Json(new { result = "rejected", reason = "game_offline" });
+    } catch(ArgumentException) {
+        return Results.BadRequest("invalid player name");
+    }
+});
+
+app.MapPut("/api/supply-chain/flags", async (HttpRequest req, SupplyChainService sc) => {
+    SetFlagRequest? body = await req.ReadFromJsonAsync<SetFlagRequest>();
+    if(body == null || string.IsNullOrWhiteSpace(body.Item) || !SupplyChainService.IsKnownFlag(body.Flag)) {
+        return Results.BadRequest("item and a known flag required");
+    }
+    await sc.SetFlagAsync(body.Surface ?? "nauvis", body.Item, body.Flag, body.On);
+    return Results.Ok();
 });
 
 app.MapDelete("/api/supply-chain/{id:int}", async (int id, SupplyChainService sc) => {
@@ -205,6 +278,25 @@ app.Run();
 
 namespace Fdash.Api {
 
+internal sealed record BlueprintRequest {
+    public string Recipe { get; init; } = "";
+    public string? Item { get; init; }
+    public string? Surface { get; init; }
+    public bool Trains { get; init; } = true;
+    public Dictionary<string, bool>? Include { get; init; }
+    public Dictionary<string, string>? Names { get; init; }
+    /// <summary>Nur beim Senden: hand | library.</summary>
+    public string? Target { get; init; }
+    public string? Player { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public StationBlockOptions Options => new StationBlockOptions {
+        Trains = Trains,
+        Include = Include ?? new Dictionary<string, bool>(),
+        Names = Names ?? new Dictionary<string, string>()
+    };
+}
+
 internal sealed record CreateChainRequest {
     public string TargetItem { get; init; } = "";
     public string? RecipeName { get; init; }
@@ -220,7 +312,14 @@ internal sealed record UpdateChainRequest {
 }
 
 internal sealed record ReplaceNodesRequest {
-    public List<SupplyNodeDto>? Nodes { get; init; }
+    public List<SupplyNode>? Nodes { get; init; }
+}
+
+internal sealed record SetFlagRequest {
+    public string? Surface { get; init; }
+    public string Item { get; init; } = "";
+    public string Flag { get; init; } = "";
+    public bool On { get; init; }
 }
 
 }

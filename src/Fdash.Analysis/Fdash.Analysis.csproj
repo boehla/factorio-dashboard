@@ -4,4 +4,8 @@
     <ProjectReference Include="..\Fdash.Collector\Fdash.Collector.csproj" />
     <ProjectReference Include="..\Fdash.Storage\Fdash.Storage.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Stationsmodule fuer den Blueprint-Generator, siehe StationBlockBuilder. -->
+    <EmbeddedResource Include="Blueprints\station-block.json" LogicalName="station-block.json" />
+  </ItemGroup>
 </Project>

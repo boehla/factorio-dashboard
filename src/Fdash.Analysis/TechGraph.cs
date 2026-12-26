@@ -69,6 +69,7 @@ public sealed class TechLedger {
 public sealed class TechGraph {
     private readonly IReadOnlyDictionary<string, TechProto> techs;
     private readonly HashSet<string> candidates = new HashSet<string>(StringComparer.Ordinal);
+    private readonly HashSet<string> proven = new HashSet<string>(StringComparer.Ordinal);
     private readonly IReadOnlySet<string>? reported;
     private readonly Dictionary<string, bool> cache = new Dictionary<string, bool>(StringComparer.Ordinal);
 
@@ -79,6 +80,12 @@ public sealed class TechGraph {
         foreach(JsonElement c in Json.Array(researchState, "candidates")) {
             string name = Json.Str(c, "name");
             if(name.Length > 0) candidates.Add(name);
+        }
+        foreach(string name in candidates) {
+            if(!techs.TryGetValue(name, out TechProto? t)) continue;
+            foreach(string pre in t.Prerequisites) {
+                if(!candidates.Contains(pre)) proven.Add(pre);
+            }
         }
     }
 
@@ -143,6 +150,11 @@ public sealed class TechGraph {
     /// alle ihre Voraussetzungen erforscht sind. Rekursiv aufgeloest, Ergebnis
     /// gemerkt.
     ///
+    /// Direkte Voraussetzungen eines Kandidaten sind in jedem Fall erforscht,
+    /// auch wenn ihre eigenen Voraussetzungen es nicht sind. Das kommt vor: ein
+    /// Mod-Update haengt eine neue Technologie vor eine, die der Save laengst
+    /// hat, und die Rekursion wuerde sie faelschlich wieder als offen fuehren.
+    ///
     /// Einzige Unschaerfe: per Skript abgeschaltete Technologien
     /// (<c>enabled = false</c>) tauchen weder als Kandidat noch als blockiert
     /// auf und gelten hier faelschlich als erforscht. Deshalb hat die gemeldete
@@ -154,6 +166,10 @@ public sealed class TechGraph {
         if(candidates.Contains(name)) {
             cache[name] = false;
             return false;
+        }
+        if(proven.Contains(name)) {
+            cache[name] = true;
+            return true;
         }
         if(!visiting.Add(name)) return false;
 

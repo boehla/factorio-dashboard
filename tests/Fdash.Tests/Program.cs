@@ -1,5 +1,7 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Fdash.Analysis;
+using Fdash.Analysis.Blueprints;
 using Fdash.Api;
 using Fdash.Api.Mcp;
 using Fdash.Collector;
@@ -546,12 +548,13 @@ Check("tech: reported list wins over the derivation",
     && reportedGraph.ResearchPath("goal").SequenceEqual(new[] { "deep", "goal" }));
 
 // Ein Zyklus entsteht durch ein Mod-Update schneller als man denkt; er darf
-// nicht in einen Stack Overflow laufen.
+// nicht in einen Stack Overflow laufen. Ohne Kandidaten: waere x einer, waere y
+// als seine Voraussetzung nachweislich erforscht und der Zyklus aufgeloest.
 Dictionary<string, TechProto> cyclic = new Dictionary<string, TechProto> {
     ["x"] = Tech("x", "y"),
     ["y"] = Tech("y", "x")
 };
-TechGraph cyclicGraph = new TechGraph(cyclic, FdashJson.ToElement(new { candidates = new[] { new { name = "x" } } }));
+TechGraph cyclicGraph = new TechGraph(cyclic, FdashJson.ToElement(new { candidates = Array.Empty<object>() }));
 Check("tech: a prerequisite cycle terminates", cyclicGraph.ResearchPath("y").Count > 0);
 
 TechLedger ledger = new TechLedger();
@@ -621,6 +624,350 @@ Check("network items: the filter answers found against missing",
     netAsk.Contains("\"missing\":[\"tungsten-plate\",\"iron-ore\"]") && netAsk.Contains("iron-plate"));
 Check("network items: the filtered answer stays small", netAsk.Length < 400);
 
+// --------------------------------------------------------------------------
+// 17) Supply Chain Planner. Kleine Rezeptwelt mit den Faellen, an denen die
+//     echte Pyanodons-Kette scheitert: Entsorgungsrezepte, eine Variante ohne
+//     Technologie (T.U.R.D.), ein Zuchtkreislauf, ein Katalysator, ein Erz und
+//     ein Item, das in mehreren Zweigen vorkommt.
+// --------------------------------------------------------------------------
+RecipeIo Io(string name, double amount = 1, string type = "item") => new RecipeIo { Name = name, Amount = amount, Type = type };
+Dictionary<string, RecipeProto> scRecipes = new Dictionary<string, RecipeProto>(StringComparer.Ordinal);
+void Recipe(string name, RecipeIo[] ing, RecipeIo[] prod, string category = "crafting", double energy = 1) =>
+    scRecipes[name] = new RecipeProto {
+        Name = name, Category = category, Categories = new List<string> { category }, EnergyRequired = energy,
+        Ingredients = ing.ToList(), Products = prod.ToList()
+    };
+Recipe("goal", new[] { Io("left", 2), Io("right"), Io("plate", 4) }, new[] { Io("goal", 2) });
+Recipe("left", new[] { Io("shared", 3) }, new[] { Io("left") });
+Recipe("right", new[] { Io("shared"), Io("ore", 5) }, new[] { Io("right") });
+Recipe("shared", new[] { Io("plate", 2), Io("mud") }, new[] { Io("shared") }, "crafting", 6);
+Recipe("shared-turbo", new[] { Io("plate") }, new[] { Io("shared", 10) });
+Recipe("shared-recycling", new[] { Io("goal") }, new[] { Io("shared") }, "recycling");
+Recipe("plate", new[] { Io("ore") }, new[] { Io("plate") });
+Recipe("mud", new[] { Io("water", 10, "fluid") }, new[] { Io("mud") });
+Recipe("late", new[] { Io("plate") }, new[] { Io("late") });
+Recipe("animal", new[] { Io("egg", 2), Io("plate") }, new[] { Io("animal") });
+Recipe("egg", new[] { Io("animal") }, new[] { Io("egg", 4) });
+Recipe("egg-starter", new[] { Io("plate", 50) }, new[] { Io("egg") });
+Recipe("crystal", new[] { Io("lens"), Io("plate", 3) }, new[] { Io("crystal"), Io("lens") });
+Recipe("spent-user", new[] { Io("spent-cell") }, new[] { Io("spent-user") });
+Recipe("press", Array.Empty<RecipeIo>(), new[] { Io("press") });
+
+Dictionary<string, TechProto> scTechs = new Dictionary<string, TechProto> {
+    ["start"] = new TechProto { Name = "start", Packs = new List<RecipeIo> { Io("red") } },
+    ["next"] = new TechProto { Name = "next", Prerequisites = new List<string> { "start" }, Packs = new List<RecipeIo> { Io("red") } },
+    ["far"] = new TechProto { Name = "far", Prerequisites = new List<string> { "next" }, Packs = new List<RecipeIo> { Io("blue") } }
+};
+Dictionary<string, List<string>> scUnlockedBy = new Dictionary<string, List<string>> {
+    ["left"] = new List<string> { "start" },
+    ["right"] = new List<string> { "next" },
+    ["late"] = new List<string> { "far" }
+};
+JsonElement scRecipeState = FdashJson.ToElement(new {
+    researched = new[] { "start" },
+    extra = new[] { "goal", "shared", "plate", "mud", "animal", "egg", "egg-starter", "crystal", "spent-user", "press" },
+    locked = Array.Empty<string>()
+});
+RecipeIndex scIndex = new RecipeIndex(scRecipes);
+
+SupplyWorld World(string[]? train = null, string[]? onSite = null, Dictionary<string, int>? machines = null,
+        string[]? requests = null, string[]? later = null, JsonElement? recipeState = null) {
+    Dictionary<string, int> running = machines ?? new Dictionary<string, int>();
+    Func<string, int> machinesOf = r => running.TryGetValue(r, out int n) ? n : 0;
+    TechGraph graph = new TechGraph(scTechs, FdashJson.ToElement(new { candidates = new[] { new { name = "next" } } }),
+        new HashSet<string> { "start" });
+    return new SupplyWorld {
+        Index = scIndex,
+        Availability = new RecipeAvailability(scIndex, scTechs, scUnlockedBy, graph, recipeState ?? scRecipeState, machinesOf),
+        Provides = (train ?? Array.Empty<string>()).ToDictionary(x => x, _ => new TrainWare("item", 1)),
+        Requests = (requests ?? Array.Empty<string>()).ToDictionary(x => x, x => new TrainWare(x.StartsWith("signal") ? "virtual-signal" : "item", 2)),
+        OnSite = new HashSet<string>(onSite ?? Array.Empty<string>()),
+        Later = new HashSet<string>(later ?? Array.Empty<string>()),
+        MachinesOf = machinesOf,
+        State = i => new ItemState(0, 0, running.TryGetValue(i, out int n) ? n : 0, 0),
+        Mineable = new Dictionary<string, int> { ["ore"] = 0 },
+        BurntFrom = new Dictionary<string, string> { ["spent-cell"] = "fresh-cell" },
+        Crafters = new List<CrafterProto> {
+            new CrafterProto { Name = "press-mk1", Categories = new List<string> { "crafting" }, Speed = 0.5, Item = "press" },
+            new CrafterProto { Name = "press-mk2", Categories = new List<string> { "crafting" }, Speed = 2, Item = "press" },
+            new CrafterProto { Name = "slow-unbuildable", Categories = new List<string> { "crafting" }, Speed = 0.1, Item = "unknown" }
+        }
+    };
+}
+SupplyPlanChain Chain(string target, double? rate = null, int id = 1) =>
+    new SupplyPlanChain { Id = id, TargetItem = target, RecipeName = target, TargetPerMin = rate };
+SupplyNode Find(List<SupplyNode> nodes, params string[] path) {
+    SupplyNode? hit = null;
+    foreach(string name in path) {
+        hit = nodes.First(n => n.ItemName == name);
+        nodes = hit.Children;
+    }
+    return hit!;
+}
+
+Check("planner: the recipe named like the item is the standard", scIndex.StandardOf("shared")?.Name == "shared");
+Check("planner: a catalyst is not counted as output",
+    RecipeIndex.NetOutput(scRecipes["crystal"], "lens") == 0 && RecipeIndex.NetOutput(scRecipes["crystal"], "crystal") == 1);
+
+SupplyWorld plain = World(train: new[] { "plate", "water" });
+Check("tier: researched recipe is available", plain.Availability.TierOf(scRecipes["left"]) == RecipeTier.Available);
+Check("tier: reachable with the packs we have", plain.Availability.TierOf(scRecipes["right"]) == RecipeTier.Researchable);
+Check("tier: needs a later science pack", plain.Availability.TierOf(scRecipes["late"]) == RecipeTier.OutOfReach);
+Check("tier: a variant without technology is locked", plain.Availability.TierOf(scRecipes["shared-turbo"]) == RecipeTier.Locked);
+Check("tier: a running machine proves the recipe is available",
+    World(machines: new Dictionary<string, int> { ["shared-turbo"] = 1 }).Availability.TierOf(scRecipes["shared-turbo"]) == RecipeTier.Available);
+Check("tier: a script can lock a researched recipe",
+    World(recipeState: FdashJson.ToElement(new { researched = new[] { "start" }, extra = Array.Empty<string>(), locked = new[] { "left" } }))
+        .Availability.TierOf(scRecipes["left"]) == RecipeTier.Locked);
+RecipeProto secret = new RecipeProto { Name = "secret", Hidden = true, Products = new List<RecipeIo> { Io("secret") } };
+Check("tier: a hidden recipe only counts when a machine runs it",
+    plain.Availability.TierOf(secret) == RecipeTier.Locked
+    && World(machines: new Dictionary<string, int> { ["secret"] = 1 }).Availability.TierOf(secret) == RecipeTier.Available);
+RecipeAvailability guessed = World(recipeState: default(JsonElement)).Availability;
+Check("tier: without mod data only the standard recipe is assumed available",
+    !guessed.Exact && guessed.TierOf(scRecipes["shared"]) == RecipeTier.Available
+    && guessed.TierOf(scRecipes["shared-turbo"]) == RecipeTier.Locked);
+
+SupplyPlanChain goal = Chain("goal");
+SupplyPlanner planner = new SupplyPlanner(plain);
+BreakdownResult broken = planner.Breakdown(goal);
+Check("breakdown: first place is expanded with the standard recipe",
+    Find(goal.Nodes, "left", "shared").ChildRecipe == "shared" && Find(goal.Nodes, "left", "shared").Origin == SupplyOrigin.auto);
+Check("breakdown: the second place stays a reference", Find(goal.Nodes, "right", "shared").ChildRecipe == null);
+Check("breakdown: stops at what a train already delivers", Find(goal.Nodes, "plate").ChildRecipe == null);
+Check("breakdown: ore is left to be mined", broken.Unresolved.SequenceEqual(new[] { "ore" }));
+
+planner.Annotate(goal);
+SupplyNodeState refState = Find(goal.Nodes, "right", "shared").State!;
+Check("annotate: the reference points at the expanded place", refState.Status == "ref" && refState.RefPath == "0.0");
+Check("annotate: train item", Find(goal.Nodes, "plate").State!.Status == "train");
+
+BuildListResult list = planner.BuildList(new[] { goal });
+BuildEntry EntryOf(BuildListResult r, string item) => r.Entries.First(e => e.Item == item);
+Check("build list: every item once", list.Entries.Select(e => e.Item).Distinct().Count() == list.Entries.Count && list.Entries.Count == 6);
+Check("build list: lowest level first", EntryOf(list, "mud").Level == 1 && list.Entries.Last().Item == "goal");
+Check("build list: counts what waits for an item", EntryOf(list, "mud").Unlocks == 4 && EntryOf(list, "goal").Unlocks == 0);
+Check("build list: sections",
+    EntryOf(list, "mud").Section == "ready" && EntryOf(list, "shared").Section == "waiting"
+    && EntryOf(list, "right").Section == "research" && EntryOf(list, "ore") is { Section: "ready", Reason: "mine" });
+Check("build list: names the missing technology", EntryOf(list, "right").Variants[0].Techs.SequenceEqual(new[] { "next" }));
+
+// On-site zaehlt wie am Zug, laufende Maschinen sind ein eigener Zustand.
+BuildListResult withMud = new SupplyPlanner(World(new[] { "plate" }, onSite: new[] { "mud" })).BuildList(new[] { goal });
+Check("build list: on-site items are not open and unblock others",
+    withMud.Entries.All(e => e.Item != "mud") && EntryOf(withMud, "shared").Section == "ready");
+BuildListResult running = new SupplyPlanner(World(new[] { "plate" }, machines: new Dictionary<string, int> { ["shared"] = 3 })).BuildList(new[] { goal });
+Check("build list: running without a station is separate and not broken down",
+    running.Supplies.Any(s => s.Item == "shared" && s.Supply == "running" && s.Machines == 3)
+    && running.Entries.All(e => e.Item != "shared" && e.Item != "mud")
+    && EntryOf(running, "left").Variants[0].LocalOnly.SequenceEqual(new[] { "shared" }));
+Check("build list: a target that is delivered has nothing open",
+    new SupplyPlanner(World(new[] { "goal" })).BuildList(new[] { goal }) is { Entries.Count: 0 } delivered && delivered.Chains[0].Status == "train");
+
+// Handarbeit ueberlebt erneutes Zerlegen, auch unter einem Vorschlag.
+SupplyNode chosen = Find(goal.Nodes, "left", "shared");
+chosen.ChildRecipe = "shared-turbo";
+chosen.Origin = SupplyOrigin.manual;
+chosen.Children = SupplyPlanner.NodesFrom(scRecipes["shared-turbo"]);
+SupplyNode own = Find(goal.Nodes, "right", "shared");
+own.ChildRecipe = "shared";
+own.Origin = SupplyOrigin.detached;
+own.Children = SupplyPlanner.NodesFrom(scRecipes["shared"]);
+planner.Breakdown(goal);
+Check("breakdown again: manual choice below a suggestion is kept",
+    Find(goal.Nodes, "left", "shared") is { ChildRecipe: "shared-turbo", Origin: SupplyOrigin.manual });
+Check("breakdown again: the detached place keeps its own recipe",
+    Find(goal.Nodes, "right", "shared") is { ChildRecipe: "shared", Origin: SupplyOrigin.detached });
+BuildEntry twoWays = EntryOf(planner.BuildList(new[] { goal }), "shared");
+Check("build list: one item planned with two recipes shows both",
+    twoWays.Variants.Select(v => v.Recipe).OrderBy(x => x).SequenceEqual(new[] { "shared", "shared-turbo" }));
+
+// Tier -> Ei -> Tier: ohne Startrezept waere das endlos.
+SupplyPlanChain animal = Chain("animal");
+new SupplyPlanner(plain).Breakdown(animal);
+Check("breakdown: a breeding loop is entered through the starter recipe", Find(animal.Nodes, "egg").ChildRecipe == "egg-starter");
+SupplyNode egg = Find(animal.Nodes, "egg");
+egg.ChildRecipe = "egg";
+egg.Origin = SupplyOrigin.manual;
+egg.Children = SupplyPlanner.NodesFrom(scRecipes["egg"]);
+BuildListResult loop = planner.BuildList(new[] { animal });
+Check("build list: a manual loop ends and is reported", EntryOf(loop, "egg") is { Section: "ready", Level: 1 } eggEntry
+    && eggEntry.Variants[0].Cycle.SequenceEqual(new[] { "animal" }));
+
+BuildListResult spent = planner.BuildList(new[] { new SupplyPlanChain { Id = 2, TargetItem = "spent-user", RecipeName = "spent-user",
+    Nodes = SupplyPlanner.NodesFrom(scRecipes["spent-user"]) } });
+Check("build list: burnt results name their fuel", EntryOf(spent, "spent-cell") is { Reason: "burnt", Note: "fresh-cell" });
+
+BuildListResult lateList = planner.BuildList(new[] { new SupplyPlanChain { Id = 4, TargetItem = "x", RecipeName = "",
+    Nodes = new List<SupplyNode> { new SupplyNode { ItemName = "late" }, new SupplyNode { ItemName = "left" }, new SupplyNode { ItemName = "nothing" } } } });
+Check("build list: says why an item has no recipe",
+    EntryOf(lateList, "late").Reason == "unreachable" && EntryOf(lateList, "left").Reason == "unplanned"
+    && EntryOf(lateList, "nothing").Reason == "no_recipe");
+
+// 10 goal/min = 5 Crafts: left 10, right 5, shared 30 + 5, mud 35, ore 25.
+SupplyPlanChain ratedChain = Chain("goal", 10);
+planner.Breakdown(ratedChain);
+BuildListResult rated = planner.BuildList(new[] { ratedChain });
+Check("rates: demand adds up over references",
+    EntryOf(rated, "left").RequiredPerMin == 10 && EntryOf(rated, "shared").RequiredPerMin == 35
+    && EntryOf(rated, "mud").RequiredPerMin == 35 && EntryOf(rated, "ore").RequiredPerMin == 25);
+Check("rates: extra demand on the train network",
+    rated.Supplies.First(s => s.Item == "plate").RequiredPerMin == 20 + 70);
+MachineEstimate? est = EntryOf(rated, "shared").Variants[0].Machines;
+Check("rates: machines from the smallest building we can build",
+    est is { Building: "press-mk1", Measured: false } && Math.Abs(est.Count - 35 * 6 / 60.0 / 0.5) < 1e-9);
+Check("rates: none without a target", EntryOf(list, "shared").RequiredPerMin == null);
+SupplyPlanChain crystal = Chain("crystal", 6, 3);
+planner.Breakdown(crystal);
+Check("rates: a returned catalyst is not consumed",
+    EntryOf(planner.BuildList(new[] { crystal }), "lens").RequiredPerMin is null or 0);
+
+BuildListResult asked = new SupplyPlanner(World(new[] { "plate" }, onSite: new[] { "mud" }, later: new[] { "left" },
+    requests: new[] { "left", "plate", "mud", "signal-x" })).BuildList(new[] { goal });
+Check("requested: only real wares nobody delivers",
+    asked.Requested.Count == 1 && asked.Requested[0] is { Item: "left", Later: true, Planned: true, Stations: 2 });
+
+// Der Fall aus dem echten Save: eine neue Technologie wurde per Mod-Update vor
+// eine laengst erforschte gehaengt.
+Dictionary<string, TechProto> inserted = new Dictionary<string, TechProto> {
+    ["new-in-between"] = Tech("new-in-between"),
+    ["pack"] = Tech("pack", "new-in-between"),
+    ["after"] = Tech("after", "pack")
+};
+Check("tech: a prerequisite of a candidate is researched even if its own is not",
+    new TechGraph(inserted, FdashJson.ToElement(new { candidates = new[] { new { name = "new-in-between" }, new { name = "after" } } }))
+        .IsResearched("pack"));
+
+// --------------------------------------------------------------------------
+// 18) Stations-Blueprints. Der Block muss im Spiel ohne Nacharbeit laufen: ein
+// falscher Stationsname oder ein Zug ohne Ziel faellt erst nach dem Bauen auf.
+// --------------------------------------------------------------------------
+static string Load(string ware) => ware + "[virtual-signal=signal-input]";
+static string Unload(string ware) => ware + "[virtual-signal=signal-output]";
+static object Group(int trains, string load, string unload, params string[] cars) => new {
+    trains, cars = cars.Length > 0 ? cars : new[] { "locomotive", "cargo-wagon" }, fuel = "raw-fiber", interrupts = 1,
+    records = new object[] {
+        new { station = load, wait_conditions = new[] { new { type = "full", compare_type = "and" } } },
+        new { station = unload, wait_conditions = new[] { new { type = "empty", compare_type = "and" } } }
+    }
+};
+TrainGroupIndex bpGroups = new TrainGroupIndex(FdashJson.ToElement(new {
+    groups = new Dictionary<string, object> {
+        ["[item=steel]"] = Group(4, Load("[item=steel]"), Unload("[recipe=steel-from-barrels]")),
+        ["[item=coal]"] = Group(2, Load("[item=coal]"), Unload("[item=coal]")),
+        ["[fluid=steam]150°C"] = Group(1, Load("[fluid=steam]150°C"), Unload("[fluid=steam]150°C"), "locomotive", "fluid-wagon"),
+        ["[fluid=steam]500°C"] = Group(3, Load("[fluid=steam]500°C"), Unload("[fluid=steam]500°C"), "locomotive", "fluid-wagon"),
+        ["[item=long]"] = Group(1, Load("[item=long]"), Unload("[item=long]"), "locomotive", "cargo-wagon", "cargo-wagon"),
+        ["[item=slag]"] = Group(1, Load("[item=slag]"), Unload("[item=slag]"))
+    },
+    // Eine leere Lua-Tabelle kommt als {} an.
+    interrupt_sets = new object[] { new object[] { new { name = "refuel", conditions = new { },
+        targets = new object[] { new { station = "depot", wait_conditions = new { } } }, inside_interrupt = true } } }
+}));
+Dictionary<string, int> bpStations = new Dictionary<string, int> {
+    [Load("[item=steel]")] = 1, [Unload("[recipe=steel-from-barrels]")] = 4, [Load("[item=coal]")] = 2, [Unload("[item=coal]")] = 2,
+    [Load("[fluid=steam]150°C")] = 1, [Load("[fluid=steam]500°C")] = 1, [Unload("[fluid=steam]500°C")] = 3,
+    [Load("[item=long]")] = 1, [Load("[item=slag]")] = 1, [Unload("[item=slag]")] = 1, [Unload("[item=gear]")] = 1, [Load("[item=bolt]")] = 1, ["depot"] = 1
+};
+StationBlockPlanner bpPlanner = new StationBlockPlanner(bpGroups, bpStations, new HashSet<string> { "mud" });
+static RecipeProto BpRecipe(string name, string[] products, params string[] ingredients) {
+    static RecipeIo Io(string n) => n.StartsWith('~') ? new RecipeIo { Name = n[1..], Type = "fluid" } : new RecipeIo { Name = n };
+    return new RecipeProto { Name = name, Products = products.Select(Io).ToList(), Ingredients = ingredients.Select(Io).ToList() };
+}
+static BlockStation StationOf(StationBlockPlan p, string key) => p.Stations.First(s => s.Key == key);
+static JsonObject BlueprintOf(StationBlockPlan p) => BlueprintCodec.Decode(p.Blueprint!)["blueprint"]!.AsObject();
+static List<JsonObject> EntitiesOf(JsonObject bp, string name) =>
+    bp["entities"]!.AsArray().Select(e => e!.AsObject()).Where(e => (string)e["name"]! == name).ToList();
+
+StationBlockPlan gear = bpPlanner.Plan(BpRecipe("gear", new[] { "slag", "gear" }, "coal", "steel", "~steam", "bolt", "mud", "unknown"), "gear", new StationBlockOptions());
+Check("blueprint: main product first, then fluids, then items",
+    gear.Stations.Select(s => s.Key).SequenceEqual(new[] { "deliver:gear", "deliver:slag", "request:steam", "request:coal", "request:steel", "request:bolt", "request:mud", "request:unknown" }));
+Check("blueprint: uses the stop the trains really go to", StationOf(gear, "request:steel").Station == Unload("[recipe=steel-from-barrels]"));
+Check("blueprint: the busiest variant wins, the others stay selectable",
+    StationOf(gear, "request:steam").Station == Unload("[fluid=steam]500°C") && StationOf(gear, "request:steam").Choices.Count == 2);
+Check("blueprint: on-site wares get no station", StationOf(gear, "request:mud") is { OnSite: true, Included: false, Train: false });
+Check("blueprint: no train without a supplier", StationOf(gear, "request:unknown") is { Included: true, Train: false, NoTrain: "no_supplier" });
+Check("blueprint: delivering stations never bring a train, even with consumers waiting",
+    gear.Stations.Where(s => s.Role == BlockStation.Deliver).All(s => s is { Included: true, Train: false, NoTrain: "delivery" }));
+Check("blueprint: trains longer than the module stay out",
+    StationOf(bpPlanner.Plan(BpRecipe("x", new[] { "new" }, "long"), null, new StationBlockOptions()), "request:long") is { Train: false, NoTrain: "long_train" });
+
+JsonObject gearBp = BlueprintOf(gear);
+JsonArray gearEntities = gearBp["entities"]!.AsArray();
+Check("blueprint: stops are stacked from the bottom up",
+    EntitiesOf(gearBp, "train-stop").Select(e => (double)e["position"]!["y"]!).SequenceEqual(new double[] { 47, 55, 61, 69, 77, 85, 93 }));
+Check("blueprint: entity numbers are unique and wires point at them",
+    gearEntities.Select((e, i) => (int)e!["entity_number"]! == i + 1).All(ok => ok)
+    && gearBp["wires"]!.AsArray().All(w => (int)w![0]! >= 1 && (int)w[0]! <= gearEntities.Count && (int)w[2]! >= 1 && (int)w[2]! <= gearEntities.Count));
+Check("blueprint: nothing is placed twice",
+    gearEntities.Select(e => ((string)e!["name"]!, (double)e["position"]!["x"]!, (double)e["position"]!["y"]!, e["direction"]?.ToJsonString())).Distinct().Count() == gearEntities.Count);
+
+static int PowerNetworks(JsonObject bp) {
+    HashSet<int> open = EntitiesOf(bp, "medium-electric-pole").Select(e => (int)e["entity_number"]!).ToHashSet();
+    List<(int A, int B)> copper = bp["wires"]!.AsArray().Where(w => (int)w![1]! == 5 && (int)w[3]! == 5).Select(w => ((int)w![0]!, (int)w[2]!)).ToList();
+    int networks = 0;
+    while(open.Count > 0) {
+        networks++;
+        Queue<int> queue = new Queue<int>(new[] { open.First() });
+        open.Remove(queue.Peek());
+        while(queue.Count > 0) {
+            int id = queue.Dequeue();
+            foreach((int a, int b) in copper) {
+                int other = a == id ? b : b == id ? a : 0;
+                if(other != 0 && open.Remove(other)) queue.Enqueue(other);
+            }
+        }
+    }
+    return networks;
+}
+Check("blueprint: all poles share one network", PowerNetworks(gearBp) == 1);
+
+JsonArray gearSchedules = gearBp["schedules"]!.AsArray();
+JsonNode ScheduleOf(string group) => gearSchedules.First(s => (string)s!["schedule"]!["group"]! == group)!["schedule"]!;
+Check("blueprint: one schedule per train, each on its own locomotive",
+    gear.Trains == 4 && gearSchedules.Count == 4 && EntitiesOf(gearBp, "locomotive").Count == 4
+    && gearSchedules.Select(s => (int)s!["locomotives"]![0]!).Distinct().Count() == 4);
+Check("blueprint: an existing group keeps its schedule",
+    ScheduleOf("[item=steel]")["records"]!.AsArray().Select(r => (string)r!["station"]!)
+        .SequenceEqual(new[] { Load("[item=steel]"), Unload("[recipe=steel-from-barrels]") }));
+Check("blueprint: a new group gets the usual schedule and interrupts",
+    ScheduleOf("[item=bolt]")["records"]!.AsArray().Select(r => (string)r!["station"]!).SequenceEqual(new[] { Load("[item=bolt]"), Unload("[item=bolt]") })
+    && (string)ScheduleOf("[item=bolt]")["interrupts"]![0]!["name"]! == "refuel");
+Check("blueprint: empty Lua tables become lists",
+    ScheduleOf("[item=bolt]")["interrupts"]![0]!["conditions"] is JsonArray { Count: 0 }
+    && ScheduleOf("[item=bolt]")["interrupts"]![0]!["targets"]![0]!["wait_conditions"] is JsonArray { Count: 0 });
+Check("blueprint: fluids travel in fluid wagons", EntitiesOf(gearBp, "fluid-wagon").Count == 1 && EntitiesOf(gearBp, "cargo-wagon").Count == 3);
+
+StationBlockPlan custom = bpPlanner.Plan(BpRecipe("gear", new[] { "gear" }, "coal", "~steam", "mud"), "gear", new StationBlockOptions {
+    Trains = false,
+    Include = new Dictionary<string, bool> { ["request:mud"] = true, ["request:coal"] = false },
+    Names = new Dictionary<string, string> { ["request:steam"] = Unload("[fluid=steam]150°C"), ["deliver:gear"] = "made up" }
+});
+Check("blueprint: options change stations and names, but never to an unknown name",
+    StationOf(custom, "request:mud").Included && !StationOf(custom, "request:coal").Included
+    && StationOf(custom, "request:steam").Station == Unload("[fluid=steam]150°C") && StationOf(custom, "deliver:gear").Station == Load("[item=gear]"));
+Check("blueprint: without trains there are no schedules either",
+    custom.Trains == 0 && BlueprintOf(custom)["schedules"] == null && EntitiesOf(BlueprintOf(custom), "locomotive").Count == 0);
+
+StationBlockPlan crowded = bpPlanner.Plan(BpRecipe("big", new[] { "p" }, Enumerable.Range(1, 10).Select(i => "i" + i).ToArray()), null, new StationBlockOptions());
+Check("blueprint: too many stations are refused", crowded is { Error: "too_many_stations", Blueprint: null });
+StationBlockPlan full = bpPlanner.Plan(BpRecipe("big", new[] { "p" }, Enumerable.Range(1, 9).Select(i => "i" + i).ToArray()), null, new StationBlockOptions());
+Check("blueprint: ten stations fit into the cell", full.Error == null && PowerNetworks(BlueprintOf(full)) == 1
+    && EntitiesOf(BlueprintOf(full), "train-stop").Min(e => (double)e["position"]!["y"]!) == 21);
+
+StationBlockPlan blind = new StationBlockPlanner(TrainGroupIndex.Empty, bpStations, new HashSet<string>())
+    .Plan(BpRecipe("gear", new[] { "gear" }, "coal", "~steam"), null, new StationBlockOptions());
+Check("blueprint: an older mod still gives a block, marked as a guess",
+    !blind.TrainDataKnown && blind.Blueprint != null && StationOf(blind, "request:coal").Station == Unload("[item=coal]")
+    && StationOf(blind, "request:steam").Station == Unload("[fluid=steam]500°C"));
+
+Check("blueprint: the string survives a round trip",
+    JsonNode.DeepEquals(BlueprintCodec.Decode(BlueprintCodec.Encode(gearBp)), gearBp) && gear.Blueprint!.StartsWith("0eN"));
+bool unsafeRejected = false;
+try { RconSnapshotSource.RequireBlueprintString("0abc') game.print('x"); } catch(ArgumentException) { unsafeRejected = true; }
+Check("blueprint: only base64 may reach the console",
+    unsafeRejected && RconSnapshotSource.RequireBlueprintString(gear.Blueprint!) == gear.Blueprint);
+
 Console.WriteLine($"\n{(failures == 0 ? "ALL PASSED" : failures + " FAILED")}");
 return failures;
 
@@ -630,4 +977,8 @@ file sealed class NoControl : IGameControl {
     public Task<string> SetResearchAsync(string tech, CancellationToken ct) =>
         throw new InvalidOperationException("not available");
     public Task ExportPrototypesAsync(CancellationToken ct) => Task.CompletedTask;
+    public Task<string> GiveBlueprintAsync(string blueprint, string? player, CancellationToken ct) =>
+        throw new InvalidOperationException("not available");
+    public Task<string> StoreBlueprintAsync(string blueprint, CancellationToken ct) =>
+        throw new InvalidOperationException("not available");
 }

@@ -106,10 +106,31 @@ public sealed record RecipeProto {
     public string Name { get; init; } = "";
     public double EnergyRequired { get; init; } = 0.5;  // crafting time in seconds @ speed 1
     public string? Category { get; init; }
+    /// <summary>Alle Kategorien (seit Factorio 2.1 koennen es mehrere sein); die erste ist <see cref="Category"/>.</summary>
+    public List<string> Categories { get; init; } = new();
+    /// <summary>Hauptprodukt laut Prototyp, null wenn das Rezept keines benennt.</summary>
+    public string? MainProduct { get; init; }
+    /// <summary>Im Spiel versteckt: Recycling, Entsorgung und Aehnliches.</summary>
+    public bool Hidden { get; init; }
     /// <summary>Ob Produktivitaetsmodule erlaubt sind — bei einer zu langsamen Stufe die erste Frage.</summary>
     public bool AllowProductivity { get; init; }
     public List<RecipeIo> Ingredients { get; init; } = new();
     public List<RecipeIo> Products { get; init; } = new();
+}
+
+/// <summary>
+/// Ein Gebaeude, das Rezepte ausfuehrt (Mod 0.4.0). Damit laesst sich fuer ein
+/// Item, das noch niemand baut, wenigstens ungefaehr sagen, wie viele Maschinen
+/// es braucht.
+/// </summary>
+public sealed record CrafterProto {
+    public string Name { get; init; } = "";
+    public List<string> Categories { get; init; } = new();
+    /// <summary>Grundtempo ohne Module.</summary>
+    public double Speed { get; init; } = 1;
+    public int ModuleSlots { get; init; }
+    /// <summary>Item, mit dem es gebaut wird — null heisst: nicht baubar.</summary>
+    public string? Item { get; init; }
 }
 
 /// <summary>

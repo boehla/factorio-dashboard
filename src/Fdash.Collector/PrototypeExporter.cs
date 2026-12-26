@@ -43,6 +43,14 @@ public sealed class PrototypeExporter {
     public IReadOnlyDictionary<string, List<string>> UnlockedBy { get; private set; }
         = new Dictionary<string, List<string>>();
 
+    /// <summary>Gebaeude, die Rezepte ausfuehren. Leer bei Exporten vor Mod 0.4.0.</summary>
+    public IReadOnlyList<CrafterProto> Crafters { get; private set; } = Array.Empty<CrafterProto>();
+
+    /// <summary>Item -&gt; Brennstoff, bei dessen Verbrennung es uebrig bleibt.
+    /// Solche Items (leere Brennstoffzellen) stehen in keinem Rezept.</summary>
+    public IReadOnlyDictionary<string, string> BurntFrom { get; private set; }
+        = new Dictionary<string, string>();
+
     public PrototypeExporter(IOptions<CollectorOptions> options, ILogger<PrototypeExporter> log) {
         this.options = options.Value;
         this.log = log;
@@ -131,15 +139,22 @@ public sealed class PrototypeExporter {
         Resources = res;
         OreItems = ores;
 
-        Dictionary<string, RecipeProto> recipes = new();
+        Dictionary<string, RecipeProto> recipes = new(StringComparer.Ordinal);
         if(root.TryGetProperty("recipes", out JsonElement rc) && rc.ValueKind == JsonValueKind.Object) {
             foreach(JsonProperty p in rc.EnumerateObject()) {
+                string? category = p.Value.TryGetProperty("category", out JsonElement cat) && cat.ValueKind == JsonValueKind.String
+                    ? cat.GetString() : null;
+                List<string> categories = strList(p.Value, "cats");
+                if(categories.Count == 0 && category != null) categories.Add(category);
                 recipes[p.Name] = new RecipeProto {
                     Name = p.Name,
                     EnergyRequired = p.Value.TryGetProperty("e", out JsonElement er) && er.ValueKind == JsonValueKind.Number
                         ? er.GetDouble() : 0.5,
-                    Category = p.Value.TryGetProperty("category", out JsonElement cat) && cat.ValueKind == JsonValueKind.String
-                        ? cat.GetString() : null,
+                    Category = category,
+                    Categories = categories,
+                    MainProduct = p.Value.TryGetProperty("main", out JsonElement mn) && mn.ValueKind == JsonValueKind.String
+                        ? mn.GetString() : null,
+                    Hidden = p.Value.TryGetProperty("hid", out JsonElement hd) && hd.ValueKind == JsonValueKind.True,
                     AllowProductivity = p.Value.TryGetProperty("prodmod", out JsonElement pm) && pm.ValueKind == JsonValueKind.True,
                     Ingredients = parseIo(p.Value, "ing"),
                     Products = parseIo(p.Value, "prod")
@@ -198,6 +213,33 @@ public sealed class PrototypeExporter {
         }
         Technologies = techs;
         UnlockedBy = unlockedBy;
+
+        // Beides erst ab Mod 0.4.0; aeltere Exporte lassen die Felder weg.
+        List<CrafterProto> crafters = new();
+        if(root.TryGetProperty("crafters", out JsonElement cr) && cr.ValueKind == JsonValueKind.Object) {
+            foreach(JsonProperty p in cr.EnumerateObject()) {
+                crafters.Add(new CrafterProto {
+                    Name = p.Name,
+                    Categories = strList(p.Value, "cats"),
+                    Speed = p.Value.TryGetProperty("speed", out JsonElement sp) && sp.ValueKind == JsonValueKind.Number
+                        ? sp.GetDouble() : 1,
+                    ModuleSlots = p.Value.TryGetProperty("modules", out JsonElement mo) && mo.ValueKind == JsonValueKind.Number
+                        ? (int)mo.GetDouble() : 0,
+                    Item = p.Value.TryGetProperty("item", out JsonElement ci) && ci.ValueKind == JsonValueKind.String
+                        ? ci.GetString() : null
+                });
+            }
+        }
+        Crafters = crafters;
+
+        Dictionary<string, string> burntFrom = new(StringComparer.Ordinal);
+        if(root.TryGetProperty("items", out JsonElement its) && its.ValueKind == JsonValueKind.Object) {
+            foreach(JsonProperty p in its.EnumerateObject()) {
+                if(p.Value.ValueKind == JsonValueKind.Object && p.Value.TryGetProperty("burnt", out JsonElement bu)
+                    && bu.ValueKind == JsonValueKind.String) burntFrom.TryAdd(bu.GetString()!, p.Name);
+            }
+        }
+        BurntFrom = burntFrom;
 
         log.LogInformation("Loaded {Res} resources, {Rec} recipes, {Tech} technologies, {Stem} icon stems, {Fluid} fluids.",
             res.Count, recipes.Count, techs.Count, stems.Count, fluidNames.Count);

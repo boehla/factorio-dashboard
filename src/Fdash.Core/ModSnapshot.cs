@@ -77,4 +77,13 @@ public interface IGameControl {
 
     /// <summary>Stoesst den Prototyp-Export erneut an.</summary>
     Task ExportPrototypesAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Legt einem Spieler einen Blueprint in die Hand (Mod 0.5.0). Antwort ist das
+    /// JSON des Mods; <paramref name="player"/> braucht es nur bei mehreren Spielern.
+    /// </summary>
+    Task<string> GiveBlueprintAsync(string blueprint, string? player, CancellationToken ct);
+
+    /// <summary>Schreibt einen Blueprint in den Platzhalter der Spiel-Bibliothek (Mod 0.5.0).</summary>
+    Task<string> StoreBlueprintAsync(string blueprint, CancellationToken ct);
 }

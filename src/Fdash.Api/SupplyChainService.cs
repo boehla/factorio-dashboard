@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Fdash.Analysis;
+using Fdash.Analysis.Blueprints;
 using Fdash.Collector;
 using Fdash.Core;
 using Fdash.Storage;
@@ -16,19 +17,9 @@ public sealed class SupplyChainDto {
     public string? Name { get; set; }
     public string Surface { get; set; } = "nauvis";
     public double? TargetPerMin { get; set; }
-    public List<SupplyNodeDto> Nodes { get; set; } = new();
+    public List<SupplyNode> Nodes { get; set; } = new();
     public string CreatedAt { get; set; } = "";
     public string UpdatedAt { get; set; } = "";
-}
-
-public sealed class SupplyNodeDto {
-    public int? Id { get; set; }
-    public string ItemName { get; set; } = "";
-    public string ItemType { get; set; } = "item";
-    public double AmountPerCraft { get; set; }
-    public string Source { get; set; } = "local";
-    public string? ChildRecipe { get; set; }
-    public List<SupplyNodeDto> Children { get; set; } = new();
 }
 
 public sealed class TrainAvailabilityDto {
@@ -46,8 +37,16 @@ public sealed class RecipeOptionDto {
     public double Energy { get; set; }
     public string? Category { get; set; }
     public bool AllowProductivity { get; set; }
-    public bool IsResearched { get; set; }
-    public bool IsProducing { get; set; }
+    /// <summary>Das uebliche Rezept des Items, siehe <see cref="RecipeIndex.StandardOf"/>.</summary>
+    public bool Standard { get; set; }
+    /// <summary>Recycling, Entsorgung, Fass leeren: nur auf Wunsch anzeigen.</summary>
+    public bool Disposal { get; set; }
+    /// <summary>Das Item faellt hier nur nebenbei an.</summary>
+    public bool Byproduct { get; set; }
+    /// <summary>available | researchable | out_of_reach | locked</summary>
+    public string Tier { get; set; } = "";
+    /// <summary>Fehlende Technologien in Forschungsreihenfolge.</summary>
+    public List<string> Techs { get; set; } = new();
     public int MachineCount { get; set; }
     public List<RecipeIoDto> Ingredients { get; set; } = new();
     public List<RecipeIoDto> Products { get; set; } = new();
@@ -60,14 +59,28 @@ public sealed class RecipeIoDto {
 }
 
 public sealed class SupplyChainService : IHostedService {
+    /// <summary>Haelt ein Item dauerhaft fuer vorhanden, ohne Zugstation.</summary>
+    public const string FlagOnSite = "onsite";
+    /// <summary>Aus der Bauliste in den zugeklappten Abschnitt "Spaeter" verschoben.</summary>
+    public const string FlagLater = "later";
+    /// <summary>On-site-Vorschlag abgelehnt, nicht erneut anbieten.</summary>
+    public const string FlagDismissed = "dismissed";
+
     private readonly string connStr;
     private readonly PrototypeExporter proto;
     private readonly ISnapshotBus bus;
+    private readonly SnapshotView view;
+    private readonly TechLedger ledger;
+
+    // Der Index ueber knapp 13.000 Rezepte wird nur neu gebaut, wenn der
+    // Prototyp-Export neu geladen wurde (dann ist Recipes ein anderes Objekt).
+    private RecipeIndex? index;
 
     // In-memory train cache, refreshed on every stations snapshot
     private readonly Dictionary<string, TrainAvailabilityDto> trainCache = new();
 
-    public SupplyChainService(IOptions<StorageOptions> storageOpts, PrototypeExporter proto, ISnapshotBus bus) {
+    public SupplyChainService(IOptions<StorageOptions> storageOpts, PrototypeExporter proto, ISnapshotBus bus,
+            SnapshotView view, TechLedger ledger) {
         connStr = new SqliteConnectionStringBuilder {
             DataSource = storageOpts.Value.DbPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
@@ -75,6 +88,8 @@ public sealed class SupplyChainService : IHostedService {
         }.ToString();
         this.proto = proto;
         this.bus = bus;
+        this.view = view;
+        this.ledger = ledger;
     }
 
     public async Task StartAsync(CancellationToken ct) {
@@ -124,9 +139,23 @@ public sealed class SupplyChainService : IHostedService {
             );
             CREATE INDEX IF NOT EXISTS idx_sc_nodes_chain ON supply_chain_nodes(chain_id);
             CREATE INDEX IF NOT EXISTS idx_sc_nodes_parent ON supply_chain_nodes(parent_node_id);
+            CREATE TABLE IF NOT EXISTS supply_item_flags (
+                surface         TEXT NOT NULL,
+                item_name       TEXT NOT NULL,
+                flag            TEXT NOT NULL,
+                PRIMARY KEY (surface, item_name, flag)
+            );
             PRAGMA journal_mode=WAL;
             PRAGMA foreign_keys=ON;";
         await cmd.ExecuteNonQueryAsync();
+
+        // Spalte kam spaeter dazu; bestehende Knoten hat der Benutzer selbst
+        // gewaehlt, sie duerfen beim Zerlegen also nicht ueberschrieben werden.
+        cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('supply_chain_nodes') WHERE name = 'origin'";
+        if((long)(await cmd.ExecuteScalarAsync())! == 0) {
+            cmd.CommandText = "ALTER TABLE supply_chain_nodes ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'";
+            await cmd.ExecuteNonQueryAsync();
+        }
     }
 
     // ---- Train cache ----
@@ -239,7 +268,12 @@ public sealed class SupplyChainService : IHostedService {
         if (name != null) { sets.Add("name = $n"); parms.Add(new SqliteParameter("$n", name)); }
         if (targetItem != null) { sets.Add("target_item = $ti"); parms.Add(new SqliteParameter("$ti", targetItem)); }
         if (recipeName != null) { sets.Add("recipe_name = $r"); parms.Add(new SqliteParameter("$r", recipeName)); }
-        if (targetPerMin != null) { sets.Add("target_per_min = $p"); parms.Add(new SqliteParameter("$p", targetPerMin.Value)); }
+        // 0 heisst "keine Zielrate mehr": null kommt im Request auch dann an, wenn
+        // das Feld gar nicht gemeint war.
+        if (targetPerMin != null) {
+            sets.Add("target_per_min = $p");
+            parms.Add(new SqliteParameter("$p", targetPerMin.Value > 0 ? targetPerMin.Value : DBNull.Value));
+        }
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"UPDATE supply_chains SET {string.Join(", ", sets)} WHERE id = $id";
@@ -258,7 +292,7 @@ public sealed class SupplyChainService : IHostedService {
         return rows > 0;
     }
 
-    public async Task<bool> ReplaceNodesAsync(int chainId, List<SupplyNodeDto> nodes) {
+    public async Task<bool> ReplaceNodesAsync(int chainId, List<SupplyNode> nodes) {
         using var conn = new SqliteConnection(connStr);
         await conn.OpenAsync();
         using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
@@ -277,108 +311,240 @@ public sealed class SupplyChainService : IHostedService {
         return true;
     }
 
-    // ---- Recipe info ----
+    // ---- Item flags (on-site, later) ----
 
-    public List<RecipeOptionDto> GetRecipesForItem(string itemName, string surface) {
-        if (!proto.Loaded) return new List<RecipeOptionDto>();
+    public static bool IsKnownFlag(string flag) =>
+        flag == FlagOnSite || flag == FlagLater || flag == FlagDismissed;
 
-        // Get productions for this surface from the bus
-        JsonElement? productionJson = null;
-        try {
-            var snap = bus.Latest($"production@{surface}");
-            if (snap != null) productionJson = snap.Payload;
-        } catch { }
-
-        JsonElement? assemblersJson = null;
-        try {
-            var snap = bus.Latest($"assemblers@{surface}");
-            if (snap != null) assemblersJson = snap.Payload;
-        } catch { }
-
-        var producedBy = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        foreach (var r in proto.Recipes.Values) {
-            foreach (var p in r.Products) {
-                if (!producedBy.TryGetValue(p.Name, out var list)) {
-                    list = new List<string>();
-                    producedBy[p.Name] = list;
-                }
-                if (!list.Contains(r.Name)) list.Add(r.Name);
+    public async Task SetFlagAsync(string surface, string item, string flag, bool on) {
+        using(SqliteConnection conn = new SqliteConnection(connStr)) {
+            await conn.OpenAsync();
+            using(SqliteCommand cmd = conn.CreateCommand()) {
+                cmd.CommandText = on
+                    ? "INSERT OR IGNORE INTO supply_item_flags (surface, item_name, flag) VALUES ($s, $i, $f)"
+                    : "DELETE FROM supply_item_flags WHERE surface = $s AND item_name = $i AND flag = $f";
+                cmd.Parameters.AddWithValue("$s", surface);
+                cmd.Parameters.AddWithValue("$i", item);
+                cmd.Parameters.AddWithValue("$f", flag);
+                await cmd.ExecuteNonQueryAsync();
             }
         }
+    }
 
-        if (!producedBy.TryGetValue(itemName, out var recipeNames)) return new List<RecipeOptionDto>();
-
-        var result = new List<RecipeOptionDto>();
-        foreach (var name in recipeNames) {
-            if (!proto.Recipes.TryGetValue(name, out var rp)) continue;
-
-            // Count machines running this recipe
-            int machineCount = 0;
-            if (assemblersJson is JsonElement asm) {
-                foreach (JsonProperty g in asm.EnumerateObject()) {
-                    if (g.Name == "by_item" && g.Value.ValueKind == JsonValueKind.Object) {
-                        foreach (JsonProperty byItem in g.Value.EnumerateObject()) {
-                            if (byItem.Value.TryGetProperty("recipes", out JsonElement recipes)
-                                && recipes.ValueKind == JsonValueKind.Object) {
-                                foreach (JsonProperty rec in recipes.EnumerateObject()) {
-                                    if (rec.Name == name) machineCount += (int)rec.Value.GetDouble();
-                                }
-                            }
-                        }
+    private async Task<Dictionary<string, HashSet<string>>> loadFlagsAsync(string surface) {
+        Dictionary<string, HashSet<string>> flags = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal) {
+            [FlagOnSite] = new HashSet<string>(StringComparer.Ordinal),
+            [FlagLater] = new HashSet<string>(StringComparer.Ordinal),
+            [FlagDismissed] = new HashSet<string>(StringComparer.Ordinal)
+        };
+        using(SqliteConnection conn = new SqliteConnection(connStr)) {
+            await conn.OpenAsync();
+            using(SqliteCommand cmd = conn.CreateCommand()) {
+                cmd.CommandText = "SELECT item_name, flag FROM supply_item_flags WHERE surface = $s";
+                cmd.Parameters.AddWithValue("$s", surface);
+                using(SqliteDataReader r = await cmd.ExecuteReaderAsync()) {
+                    while(await r.ReadAsync()) {
+                        if(flags.TryGetValue(r.GetString(1), out HashSet<string>? set)) set.Add(r.GetString(0));
                     }
                 }
             }
-
-            bool isProd = false;
-            if (productionJson is JsonElement prod && prod.TryGetProperty("items", out JsonElement items)
-                && items.ValueKind == JsonValueKind.Array) {
-                foreach (JsonElement it in items.EnumerateArray()) {
-                    if (it.TryGetProperty("item", out JsonElement itm) && itm.GetString() == itemName
-                        && it.TryGetProperty("produced_per_min", out JsonElement ppm) && ppm.GetDouble() > 0) {
-                        isProd = true;
-                        break;
-                    }
-                }
-            }
-
-            result.Add(new RecipeOptionDto {
-                Name = rp.Name,
-                Energy = rp.EnergyRequired,
-                Category = rp.Category,
-                AllowProductivity = rp.AllowProductivity,
-                IsProducing = isProd,
-                MachineCount = machineCount,
-                Ingredients = rp.Ingredients.Select(i => new RecipeIoDto { Name = i.Name, Type = i.Type, Amount = i.Amount }).ToList(),
-                Products = rp.Products.Select(p => new RecipeIoDto { Name = p.Name, Type = p.Type, Amount = p.Amount }).ToList()
-            });
         }
+        return flags;
+    }
 
-        result.Sort((a, b) => {
-            int c = b.MachineCount.CompareTo(a.MachineCount);
-            return c != 0 ? c : string.CompareOrdinal(a.Name, b.Name);
-        });
+    // ---- Planner ----
 
+    /// <summary>Chain mit Live-Zustand an jedem Knoten.</summary>
+    public async Task<SupplyChainDto?> GetAnnotatedAsync(int id) {
+        SupplyChainDto? chain = await GetAsync(id);
+        if(chain == null || !proto.Loaded) return chain;
+        SupplyPlanner planner = new SupplyPlanner(await loadWorldAsync(chain.Surface));
+        planner.Annotate(toPlan(chain));
+        return chain;
+    }
+
+    /// <summary>
+    /// Welche Spieldaten noch fehlen. Nach einem Mod-Update faengt der Mod von
+    /// vorn an zu zaehlen, und der Erzfeld-Scan braucht auf einer grossen Karte
+    /// Minuten. Wer in der Zeit zerlegt, bekaeme Umwegrezepte fuer Erze.
+    /// </summary>
+    public List<string> MissingData(string surface) {
+        List<string> missing = new List<string>();
+        foreach(string job in new[] { "stations", "assemblers", "resources" }) {
+            if(surfaceData(job, surface).ValueKind == JsonValueKind.Undefined) missing.Add(job);
+        }
+        return missing;
+    }
+
+    // Ohne den Rueckfall von SnapshotView auf den Job ohne Oberflaeche: dort steht
+    // der zuletzt gemeldete Planet, und dessen Maschinen haben hier nichts verloren.
+    private JsonElement surfaceData(string job, string surface) =>
+        bus.Latest(job + "@" + surface) == null ? default : view.Get(job, surface)!.Data;
+
+    /// <summary>Fuellt den Baum bis zu vorhandenen Items auf und speichert ihn.</summary>
+    public async Task<BreakdownResult?> BreakdownAsync(int id) {
+        SupplyChainDto? chain = await GetAsync(id);
+        if(chain == null || !proto.Loaded) return null;
+        SupplyPlanner planner = new SupplyPlanner(await loadWorldAsync(chain.Surface));
+        BreakdownResult result = planner.Breakdown(toPlan(chain));
+        await ReplaceNodesAsync(id, chain.Nodes);
+        if(result.RecipeName != chain.RecipeName) await UpdateAsync(id, null, null, result.RecipeName, null);
         return result;
     }
 
+    /// <summary>Bauliste ueber die genannten Chains, ohne Angabe ueber alle der Oberflaeche.</summary>
+    public async Task<BuildListResult?> BuildListAsync(string surface, IReadOnlySet<int>? only) {
+        if(!proto.Loaded) return null;
+        List<SupplyPlanChain> chains = new List<SupplyPlanChain>();
+        foreach(SupplyChainDto c in await ListAsync()) {
+            if(c.Surface != surface || (only != null && !only.Contains(c.Id))) continue;
+            SupplyChainDto? full = await GetAsync(c.Id);
+            if(full != null) chains.Add(toPlan(full));
+        }
+        BuildListResult result = new SupplyPlanner(await loadWorldAsync(surface)).BuildList(chains);
+        result.MissingData = MissingData(surface);
+        return result;
+    }
+
+    /// <summary>Stations-Blueprint fuer ein Rezept, null wenn es das Rezept nicht gibt.</summary>
+    /// <param name="item">Das Item, um das es geht; bei mehreren Produkten steht es oben.</param>
+    public async Task<StationBlockPlan?> BlueprintAsync(string surface, string recipe, string? item, StationBlockOptions options) {
+        if(!proto.Loaded || !proto.Recipes.TryGetValue(recipe, out RecipeProto? r)) return null;
+        Dictionary<string, int> stations = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach(JsonProperty s in Json.Object(surfaceData("stations", surface), "stations")) {
+            stations[s.Name] = Json.Int(s.Value, "stops");
+        }
+        TrainGroupIndex groups = new TrainGroupIndex(view.Get("train_groups")?.Data ?? default);
+        Dictionary<string, HashSet<string>> flags = await loadFlagsAsync(surface);
+        return new StationBlockPlanner(groups, stations, flags[FlagOnSite]).Plan(r, item, options);
+    }
+
+    private static SupplyPlanChain toPlan(SupplyChainDto c) => new SupplyPlanChain {
+        Id = c.Id, TargetItem = c.TargetItem, RecipeName = c.RecipeName, TargetPerMin = c.TargetPerMin, Nodes = c.Nodes
+    };
+
+    /// <summary>Momentaufnahme von Zugnetz, Maschinen, Forschung und Markierungen.</summary>
+    private async Task<SupplyWorld> loadWorldAsync(string surface) {
+        RecipeIndex recipes = recipeIndex();
+        JsonElement assemblers = surfaceData("assemblers", surface);
+        JsonElement production = surfaceData("production", surface);
+        JsonElement resources = surfaceData("resources", surface);
+        Func<string, int> machinesOf = RecipeQuery.MachinesFrom(assemblers);
+        TrainAvailabilityDto trains = GetTrainAvailability(surface);
+        Dictionary<string, HashSet<string>> flags = await loadFlagsAsync(surface);
+
+        // Nur was auf dieser Oberflaeche wirklich liegt: der Prototyp kennt auch
+        // Felder, die es auf der Karte nicht gibt.
+        Dictionary<string, int> mineable = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach(JsonProperty r in Json.Object(resources, "resources")) {
+            if(!proto.Resources.TryGetValue(r.Name, out ResourceProto? rp) || rp.Product == null) continue;
+            int drills = Json.Int(Json.Sub(r.Value, "drills"), "total");
+            mineable[rp.Product] = (mineable.TryGetValue(rp.Product, out int n) ? n : 0) + drills;
+        }
+
+        return new SupplyWorld {
+            Index = recipes,
+            Availability = availability(recipes, machinesOf, surface),
+            Provides = wares(trains.Provides),
+            Requests = wares(trains.Requests),
+            OnSite = flags[FlagOnSite],
+            Later = flags[FlagLater],
+            Dismissed = flags[FlagDismissed],
+            MachinesOf = machinesOf,
+            State = RecipeQuery.StateFrom(production, assemblers),
+            Mineable = mineable,
+            BurntFrom = proto.BurntFrom,
+            Crafters = proto.Crafters
+        };
+    }
+
+    private static Dictionary<string, TrainWare> wares(Dictionary<string, TrainItemInfo> items) {
+        Dictionary<string, TrainWare> map = new Dictionary<string, TrainWare>(StringComparer.Ordinal);
+        foreach(KeyValuePair<string, TrainItemInfo> kv in items) {
+            map[kv.Key] = new TrainWare(kv.Value.ItemType, kv.Value.StationCount);
+        }
+        return map;
+    }
+
+    private RecipeIndex recipeIndex() {
+        RecipeIndex? current = index;
+        if(current == null || !ReferenceEquals(current.Recipes, proto.Recipes)) {
+            current = new RecipeIndex(proto.Recipes);
+            index = current;
+        }
+        return current;
+    }
+
+    private RecipeAvailability availability(RecipeIndex recipes, Func<string, int> machinesOf, string surface) {
+        JobPayload? recipeState = view.Get("recipe_state");
+        TechGraph graph = new TechGraph(proto.Technologies, surfaceData("research_state", surface), ledger.Researched(view.SaveId));
+        return new RecipeAvailability(recipes, proto.Technologies, proto.UnlockedBy, graph,
+            recipeState?.Data ?? default, machinesOf);
+    }
+
+    // ---- Recipe info ----
+
+    /// <summary>
+    /// Alle Rezepte fuer ein Item, das wahrscheinlichste zuerst: Standard, dann
+    /// was schon laeuft, dann nach Erreichbarkeit. Entsorgung steht am Ende.
+    /// </summary>
+    public List<RecipeOptionDto> GetRecipesForItem(string itemName, string surface) {
+        if(!proto.Loaded) return new List<RecipeOptionDto>();
+        RecipeIndex recipes = recipeIndex();
+        Func<string, int> machinesOf = RecipeQuery.MachinesFrom(surfaceData("assemblers", surface));
+        RecipeAvailability available = availability(recipes, machinesOf, surface);
+        RecipeProto? standard = recipes.StandardOf(itemName);
+
+        List<(RecipeOptionDto Dto, RecipeTier Tier)> options = new List<(RecipeOptionDto, RecipeTier)>();
+        foreach(RecipeProto r in recipes.ProducedBy(itemName)) {
+            RecipeTier tier = available.TierOf(r);
+            options.Add((new RecipeOptionDto {
+                Name = r.Name,
+                Energy = r.EnergyRequired,
+                Category = r.Category,
+                AllowProductivity = r.AllowProductivity,
+                Standard = r.Name == standard?.Name,
+                Disposal = RecipeIndex.IsDisposal(r) || r.Hidden || RecipeIndex.NetOutput(r, itemName) <= 0,
+                Byproduct = !RecipeIndex.IsMainProduct(r, itemName),
+                Tier = SupplyPlanner.TierName(tier),
+                Techs = tier == RecipeTier.Available ? new List<string>() : available.MissingTechs(r.Name),
+                MachineCount = machinesOf(r.Name),
+                Ingredients = r.Ingredients.Select(toDto).ToList(),
+                Products = r.Products.Select(toDto).ToList()
+            }, tier));
+        }
+
+        return options
+            .OrderBy(o => o.Dto.Disposal)
+            .ThenByDescending(o => o.Dto.Standard)
+            .ThenByDescending(o => o.Dto.MachineCount)
+            .ThenBy(o => o.Tier)
+            .ThenBy(o => o.Dto.Byproduct)
+            .ThenBy(o => o.Dto.Name, StringComparer.Ordinal)
+            .Select(o => o.Dto).ToList();
+    }
+
+    private static RecipeIoDto toDto(RecipeIo io) => new RecipeIoDto { Name = io.Name, Type = io.Type, Amount = io.Amount };
+
     // ---- Private helpers ----
 
-    private async Task<List<(int? Id, int? ParentId, SupplyNodeDto Node)>> LoadNodesFlatAsync(SqliteConnection conn, int chainId) {
+    private async Task<List<(int? Id, int? ParentId, SupplyNode Node)>> LoadNodesFlatAsync(SqliteConnection conn, int chainId) {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"SELECT id, parent_node_id, item_name, item_type, amount_per_craft, source, child_recipe, sort_order
+        cmd.CommandText = @"SELECT id, parent_node_id, item_name, item_type, amount_per_craft, source, child_recipe, sort_order, origin
             FROM supply_chain_nodes WHERE chain_id = $cid ORDER BY sort_order";
         cmd.Parameters.AddWithValue("$cid", chainId);
-        var list = new List<(int?, int?, SupplyNodeDto)>();
+        var list = new List<(int?, int?, SupplyNode)>();
         using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync()) {
-            var node = new SupplyNodeDto {
+            var node = new SupplyNode {
                 Id = r.GetInt32(0),
                 ItemName = r.GetString(2),
                 ItemType = r.GetString(3),
                 AmountPerCraft = r.GetDouble(4),
                 Source = r.GetString(5),
                 ChildRecipe = r.IsDBNull(6) ? null : r.GetString(6),
-                Children = new List<SupplyNodeDto>()
+                Origin = r.GetString(8),
+                Children = new List<SupplyNode>()
             };
             int? parentId = r.IsDBNull(1) ? null : r.GetInt32(1);
             list.Add((node.Id, parentId, node));
@@ -386,9 +552,9 @@ public sealed class SupplyChainService : IHostedService {
         return list;
     }
 
-    private List<SupplyNodeDto> BuildTreeFromFlat(List<(int? Id, int? ParentId, SupplyNodeDto Node)> flat) {
-        var roots = new List<SupplyNodeDto>();
-        var byId = new Dictionary<int, SupplyNodeDto>();
+    private List<SupplyNode> BuildTreeFromFlat(List<(int? Id, int? ParentId, SupplyNode Node)> flat) {
+        var roots = new List<SupplyNode>();
+        var byId = new Dictionary<int, SupplyNode>();
         foreach (var (id, parentId, node) in flat) {
             if (id.HasValue) byId[id.Value] = node;
             if (parentId == null) roots.Add(node);
@@ -401,12 +567,12 @@ public sealed class SupplyChainService : IHostedService {
         return roots;
     }
 
-    private async Task InsertNodesAsync(SqliteConnection conn, int chainId, long? parentId, List<SupplyNodeDto> nodes) {
+    private async Task InsertNodesAsync(SqliteConnection conn, int chainId, long? parentId, List<SupplyNode> nodes) {
         for (int i = 0; i < nodes.Count; i++) {
             var n = nodes[i];
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = @"INSERT INTO supply_chain_nodes (chain_id, parent_node_id, item_name, item_type, amount_per_craft, source, child_recipe, sort_order)
-                VALUES ($cid, $pid, $n, $t, $a, $s, $r, $o);
+            cmd.CommandText = @"INSERT INTO supply_chain_nodes (chain_id, parent_node_id, item_name, item_type, amount_per_craft, source, child_recipe, sort_order, origin)
+                VALUES ($cid, $pid, $n, $t, $a, $s, $r, $o, $g);
                 SELECT last_insert_rowid();";
             cmd.Parameters.AddWithValue("$cid", chainId);
             cmd.Parameters.AddWithValue("$pid", parentId != null ? (object)parentId.Value : DBNull.Value);
@@ -416,6 +582,7 @@ public sealed class SupplyChainService : IHostedService {
             cmd.Parameters.AddWithValue("$s", n.Source);
             cmd.Parameters.AddWithValue("$r", n.ChildRecipe != null ? (object)n.ChildRecipe : DBNull.Value);
             cmd.Parameters.AddWithValue("$o", i);
+            cmd.Parameters.AddWithValue("$g", n.Origin);
             long newId = (long)(await cmd.ExecuteScalarAsync())!;
 
             if (n.Children.Count > 0) {

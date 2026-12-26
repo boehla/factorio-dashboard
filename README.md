@@ -17,9 +17,13 @@ Overview — power, research, alerts and robots at a glance:
 
 ![Overview](docs/screenshots/overview.png)
 
-Supply chain planner with per-ingredient train availability (provider stations marked green):
+Supply chain planner: one build list across all planned items, sorted by what can be built right now:
 
 ![Supply Chain Planner](docs/screenshots/planner.png)
+
+Each entry can be turned into a blueprint of its train stations, trains included. Copy the string, or let the mod
+(0.5.0 or later) put it into your hand or into the game library. The block layout is a 128×128 city block with an
+existing rail ring.
 
 Machine status grouped by bottleneck, ore patches with remaining lifetime, and the train network:
 

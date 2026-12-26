@@ -56,3 +56,29 @@ public sealed class ProblemsDerivedJob : IDerivedJob {
         return counts;
     }
 }
+
+/// <summary>
+/// Fuettert das <see cref="TechLedger"/> mit jeder Forschungsliste, die ankommt.
+///
+/// Der Mod schickt sie in <c>research_state</c> nur gelegentlich mit. Frueher
+/// wurde sie erst beim Aufruf eines MCP-Tools mitgenommen, also nur, wenn der
+/// zufaellig mit einem vollstaendigen Payload zusammenfiel; sonst blieb es bei
+/// der ungenaueren Herleitung. <c>recipe_state</c> (Mod 0.4.0) hat sie immer
+/// dabei.
+/// </summary>
+public sealed class TechLedgerJob : IDerivedJob {
+    private readonly TechLedger ledger;
+
+    public TechLedgerJob(TechLedger ledger) {
+        this.ledger = ledger;
+    }
+
+    public Task RunAsync(ModSnapshot snapshot, string saveId, long ts, CancellationToken ct) {
+        foreach(KeyValuePair<string, ModJob> kv in snapshot.Jobs) {
+            if(kv.Key == "recipe_state" || kv.Key.StartsWith("research_state", StringComparison.Ordinal)) {
+                ledger.Observe(kv.Value.Data, saveId);
+            }
+        }
+        return Task.CompletedTask;
+    }
+}

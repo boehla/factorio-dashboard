@@ -15,6 +15,7 @@ local scheduler = require("scripts.scheduler")
 local publish = require("scripts.publish")
 local protoexport = require("scripts.protoexport")
 local events = require("scripts.events")
+local blueprints = require("scripts.blueprints")
 local config = require("scripts.config")
 
 -- --------------------------------------------------------------- storage
@@ -148,7 +149,7 @@ remote.add_interface("fdash", {
     })
   end,
 
-  --- Einziger schreibender Aufruf. Validierung passiert hier, nicht beim
+  --- Setzt die Forschung. Validierung passiert hier, nicht beim
   --- Aufrufer: nur eine freigeschaltete, unerforschte Technologie bei leerer
   --- Warteschlange wird gesetzt.
   set_research = function(name)
@@ -164,6 +165,16 @@ remote.add_interface("fdash", {
       or (not t.enabled and "disabled")
       or "queue_not_empty"
     return helpers.table_to_json({ result = "rejected", tech = name, reason = reason })
+  end,
+
+  --- Legt einem Spieler einen Blueprint in die Hand (oder ins Inventar).
+  give_blueprint = function(data, player_name)
+    return helpers.table_to_json(blueprints.give(data, player_name))
+  end,
+
+  --- Schreibt einen Blueprint in den Platzhalter "Dashboard" der Bibliothek.
+  store_blueprint = function(data)
+    return helpers.table_to_json(blueprints.store(data))
   end,
 
   --- Prototyp-Export erneut anstossen (z. B. nach einem Mod-Wechsel, den der

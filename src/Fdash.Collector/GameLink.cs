@@ -78,6 +78,16 @@ public sealed class GameLink : ISnapshotSource, IGameControl {
         await rcon.ExportPrototypesAsync(ct);
     }
 
+    public async Task<string> GiveBlueprintAsync(string blueprint, string? player, CancellationToken ct) {
+        if(rcon == null) throw new InvalidOperationException("Sending blueprints needs RCON — set Collector:RconPassword.");
+        return await rcon.GiveBlueprintAsync(blueprint, player, ct);
+    }
+
+    public async Task<string> StoreBlueprintAsync(string blueprint, CancellationToken ct) {
+        if(rcon == null) throw new InvalidOperationException("Sending blueprints needs RCON — set Collector:RconPassword.");
+        return await rcon.StoreBlueprintAsync(blueprint, ct);
+    }
+
     /// <summary>Rohstatus des Mods (nur ueber RCON verfuegbar).</summary>
     public async Task<string?> ModStatusAsync(CancellationToken ct) {
         if(rcon == null) return null;

@@ -1,4 +1,31 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.5.0
+Date: 2026-12-26
+  Features:
+    - New train_groups job: for every train group the schedule, interrupts, train
+      composition, fuel and number of trains. The dashboard uses it to generate station
+      blueprints whose names match the stops your trains really go to.
+    - New remote function give_blueprint: puts a blueprint into a player's hand, or into the
+      inventory if the hand cannot be emptied.
+    - New remote function store_blueprint: writes a blueprint into the game blueprint library.
+      Mods cannot create library entries, so put any blueprint named "Dashboard" there once;
+      only entries with that name are ever overwritten.
+---------------------------------------------------------------------------------------------------
+Version: 0.4.0
+Date: 2026-12-26
+  Features:
+    - New recipe_state job: researched technologies plus every recipe whose availability
+      differs from what research alone would unlock (start recipes, recipes switched by
+      scripts such as Pyanodons T.U.R.D. choices). The dashboard's planner uses it to tell
+      which recipes can really be built.
+    - The prototype export now contains crafting machines with their categories, base speed
+      and module slots, all categories of a recipe, its main product and hidden flag, and
+      the burnt result of fuel items.
+  Bugfixes:
+    - Since Factorio 2.1 the recipe export ignored product probabilities and counted
+      products with an amount range or a fractional extra item as whole items. Expected
+      amounts are correct again.
+---------------------------------------------------------------------------------------------------
 Version: 0.3.0
 Date: 2026-10-23
   Changes:

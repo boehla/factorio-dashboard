@@ -69,6 +69,17 @@ public sealed class RconSnapshotSource : ISnapshotSource, IGameControl {
         await executeAsync("/silent-command rcon.print(remote.call('fdash','export_prototypes'))", ct);
     }
 
+    public async Task<string> GiveBlueprintAsync(string blueprint, string? player, CancellationToken ct) {
+        string data = RequireBlueprintString(blueprint);
+        string target = string.IsNullOrEmpty(player) ? "nil" : $"'{RequireSafeIdentifier(player)}'";
+        return await executeAsync($"/silent-command rcon.print(remote.call('fdash','give_blueprint','{data}',{target}))", ct);
+    }
+
+    public async Task<string> StoreBlueprintAsync(string blueprint, CancellationToken ct) {
+        string data = RequireBlueprintString(blueprint);
+        return await executeAsync($"/silent-command rcon.print(remote.call('fdash','store_blueprint','{data}'))", ct);
+    }
+
     /// <summary>Kleiner Diagnose-Call fuer Startup und /api/health.</summary>
     public async Task<string> StatusAsync(CancellationToken ct) {
         return await executeAsync("/silent-command rcon.print(remote.call('fdash','status'))", ct);
@@ -96,6 +107,17 @@ public sealed class RconSnapshotSource : ISnapshotSource, IGameControl {
         foreach(char c in value) {
             if(!(char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_' || c == '.')) {
                 throw new ArgumentException($"Unsafe identifier: {value}");
+            }
+        }
+        return value;
+    }
+
+    /// <summary>Auch ein Blueprint-String landet als Lua-Literal im Kommando: nur Base64 durchlassen.</summary>
+    public static string RequireBlueprintString(string value) {
+        if(string.IsNullOrEmpty(value)) throw new ArgumentException("Empty blueprint");
+        foreach(char c in value) {
+            if(!(char.IsAsciiLetterOrDigit(c) || c == '+' || c == '/' || c == '=')) {
+                throw new ArgumentException("Not a blueprint string");
             }
         }
         return value;

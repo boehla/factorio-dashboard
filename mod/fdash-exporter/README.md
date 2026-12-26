@@ -77,6 +77,8 @@ bare name. `seq` increases whenever any collector publishes — poll it to see i
 | `keys()` | available job keys |
 | `status()` | scan progress, budgets, registry sizes, collector errors |
 | `set_research(name)` | queue a technology (validated inside the mod) |
+| `give_blueprint(string, player)` | put a blueprint into a player's hand or inventory; `player` is only needed with several players online |
+| `store_blueprint(string)` | write a blueprint into the game library entry named `Dashboard` (create that entry once by hand) |
 | `export_prototypes()` | rerun the prototype export |
 
 These calls do not compute anything — they hand back strings that were built earlier.
@@ -92,9 +94,11 @@ Also available in-game: `/fdash-status`.
 | `assemblers` | 5 s | machines grouped by produced item: counts, statuses, missing ingredients |
 | `production` | 10 s | produced/consumed per minute for every item and fluid |
 | `trains` | 5 s | problem trains with cargo, plus totals |
+| `train_groups` | 5 min | per train group: schedule, interrupts, composition, fuel, number of trains |
 | `logistics` | 5 s | robots per logistic network |
 | `circuits` | 5 s | constant combinators whose description starts with `FDASH:` |
 | `research_state` | 15 s | researchable technologies, lab count and speed |
+| `recipe_state` | 60 s | researched technologies, plus recipes that are enabled or disabled regardless of research |
 | `drills` | 30 s | mining drills per resource: counts, theoretical max rate |
 | `resources` | 60 s | ore patches: remaining amount, coverage, depletion estimate |
 | `platforms` | 10 s | Space Age platforms: thruster fuel, warnings |

@@ -89,7 +89,7 @@ export default function App() {
       {isGraph ? (
         <ProducingItemsGraph planet={planet} production={production} assemblers={assemblers} />
       ) : view === "planner" ? (
-        <SupplyChainPlanner planet={planet} stationsSnap={snaps[`stations@${planet}`] ?? snaps.stations} />
+        <SupplyChainPlanner planet={planet} />
       ) : planet === PLATFORMS ? (
         <PlatformsPanel data={snaps.platforms} />
       ) : (

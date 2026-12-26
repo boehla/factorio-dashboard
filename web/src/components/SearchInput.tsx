@@ -1,14 +1,15 @@
 // Geteiltes Suchfeld fuer Maschinen-Panel und Item-Graph, damit Optik und
 // Verhalten (Escape leert, x-Button) an beiden Stellen identisch sind.
-export function SearchInput({ value, onChange, placeholder = "suchen…", className, onEnter }:
+export function SearchInput({ value, onChange, placeholder = "suchen…", className, onEnter, autoFocus }:
   { value: string; onChange: (v: string) => void; placeholder?: string;
-    className?: string; onEnter?: () => void }) {
+    className?: string; onEnter?: () => void; autoFocus?: boolean }) {
   return (
     <div className={`relative inline-flex items-center ${className ?? ""}`}>
       <input
         type="text"
         value={value}
         placeholder={placeholder}
+        autoFocus={autoFocus}
         onChange={e => onChange(e.target.value)}
         onKeyDown={e => {
           if(e.key === "Escape") { onChange(""); (e.target as HTMLInputElement).blur(); }
