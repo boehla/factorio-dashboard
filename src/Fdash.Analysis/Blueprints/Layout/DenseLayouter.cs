@@ -113,10 +113,14 @@ internal sealed class DenseLayouter {
 
     public LayoutResult? Solve() {
         LayoutResult? best = solve(LinePlan.Shared(main));
-        if(best != null || Failure is not ("too_many_solids" or "inserter_limit") || clock.Elapsed > limit) return best;
+        if(best != null || Failure is not ("too_many_solids" or "inserter_limit")) return best;
         // An der Maschine ist kein Platz fuer so viele Belts, also kommen die Zutaten gemischt auf einen Ring.
         List<LinePlan> loops = LinePlan.Loops(main);
         if(loops.Count == 0) return null;
+        if(clock.Elapsed > limit) {
+            Failure = "timeout";
+            return null;
+        }
         Attempts.Clear();
         Failure = null;
         return solve(loops);
