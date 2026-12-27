@@ -288,12 +288,13 @@ internal sealed class BlockLayouter {
     private LayoutResult? build(Candidate c, IReadOnlyList<Stop> stops, Ground ground, int rounds) {
         LayoutResult result = new LayoutResult {
             Rows = c.Rows.Count,
+            Machines = request.Machines,
             Stops = stops,
             Variant = $"{c.Plan.Name} dir{c.View.Direction}{(c.View.Mirror ? "m" : "")} rows{c.Rows.Count} gap{c.Gap} aisle{c.Aisle}{(c.Column ? " column" : "")}"
         };
-        Router router = new Router(parts.BeltReach, parts.PipeReach);
-        for(int x = 0; x < Router.Size; x++) {
-            for(int y = 0; y < Router.Size; y++) {
+        Router router = new Router(parts.BeltReach, parts.PipeReach, ground.Taken.GetLength(0), ground.Taken.GetLength(1));
+        for(int x = 0; x < router.Width; x++) {
+            for(int y = 0; y < router.Height; y++) {
                 bool field = x >= fieldLeft && x <= fieldRight && y >= fieldTop && y <= fieldBottom && (y <= ground.TopLimit || x >= rightZone);
                 if(!field || ground.Taken[x, y]) router.Block(new Tile(x, y));
             }
@@ -381,7 +382,7 @@ internal sealed class BlockLayouter {
         // Links von den Reihen bleibt frei, damit der Benutzer sie dort verlaengern kann.
         foreach(Frame f in frames) {
             for(int u = stripLength; ; u++) {
-                if(!Router.Inside(f.At(u, 0)) || c.Column) break;
+                if(!router.Inside(f.At(u, 0)) || c.Column) break;
                 for(int v = 0; v < stripDepth; v++) {
                     keepFree.Add(f.At(u, v));
                     router.Discourage(f.At(u, v), 1.5f);
@@ -393,7 +394,7 @@ internal sealed class BlockLayouter {
             count("no_drain_space");
             return null;
         }
-        List<Tile>? poles = placePoles(router, consumers, keepFree, goodPole);
+        List<Tile>? poles = LayoutTools.PlacePoles(parts, router, consumers, keepFree, goodPole);
         if(poles == null) {
             count("no_power");
             return null;
@@ -406,12 +407,13 @@ internal sealed class BlockLayouter {
             count("stuck " + router.Stuck);
             return null;
         }
-        foreach(Net net in nets) foreach(Piece p in net.Pieces) emit(result, p);
+        foreach(Net net in nets) foreach(Piece p in net.Pieces) result.Entities.Add(LayoutTools.Entity(parts, p));
         if(!connectPoles(router, poles, modulePoles, ground.Poles)) {
             count("no_power");
             return null;
         }
-        foreach(Tile t in poles) result.Entities.Add(single(parts.Pole, t, 0));
+        foreach(Tile t in poles) result.Entities.Add(LayoutTools.Single(parts.Pole, t, 0));
+        result.Lamps.AddRange(LayoutTools.Lamps(parts, poles, router.IsFree));
         return result;
     }
 
@@ -460,7 +462,7 @@ internal sealed class BlockLayouter {
                         ["filters"] = new JsonArray(new JsonObject { ["index"] = 1, ["name"] = line.Wares[0].Name, ["quality"] = "normal", ["comparator"] = "=" })
                     };
                 }
-                result.Entities.Add(single(name, t, grab, filter));
+                result.Entities.Add(LayoutTools.Single(name, t, grab, filter));
                 consumers.Add((t, t));
             }
         }
@@ -480,7 +482,7 @@ internal sealed class BlockLayouter {
         for(int u = from; u <= to; u++) {
             Tile t = f.At(u, v);
             router.Block(t);
-            result.Entities.Add(single(parts.Belt, t, dir));
+            result.Entities.Add(LayoutTools.Single(parts.Belt, t, dir));
         }
         if(line.Output) {
             Tile end = outward ? f.At(to + 1, v) : f.At(from - 1, v);
@@ -507,7 +509,7 @@ internal sealed class BlockLayouter {
             if(router.IsBlocked(at) || router.IsBlocked(behind)) return false;
             router.Block(at);
             router.Block(behind);
-            result.Entities.Add(single(parts.Belt, at, heading));
+            result.Entities.Add(LayoutTools.Single(parts.Belt, at, heading));
             return true;
         }
 
@@ -523,8 +525,8 @@ internal sealed class BlockLayouter {
                         if(router.IsBlocked(t)) return false;
                         router.Block(t);
                     }
-                    result.Entities.Add(single(parts.Belt, inlet.Step(Dir.East), Dir.West));
-                    result.Entities.Add(single(parts.Belt, inlet.Step(Dir.East, 2), Dir.West));
+                    result.Entities.Add(LayoutTools.Single(parts.Belt, inlet.Step(Dir.East), Dir.West));
+                    result.Entities.Add(LayoutTools.Single(parts.Belt, inlet.Step(Dir.East, 2), Dir.West));
                     result.Entities.Add(new LayoutEntity(parts.Splitter, split.X + 0.5, split.Y + 1, Dir.West * 4, new JsonObject { ["output_priority"] = "right" }));
                     netOf(spillKey(line.Wares[0], i), NetKind.BeltFan).Sources.Add(new Crossing(spill, Dir.West));
                     inlet = split;
@@ -600,7 +602,7 @@ internal sealed class BlockLayouter {
                     DrainModule? module = null;
                     Tile? corner = null;
                     foreach(DrainModule m in modules) {
-                        corner = findSpot(router, module = m, near, keepFree);
+                        corner = LayoutTools.FindSpot(router, module = m, near, keepFree, firstLane - 3, firstLane + 8);
                         if(corner != null) break;
                     }
                     if(corner == null) return false;
@@ -626,76 +628,7 @@ internal sealed class BlockLayouter {
         return true;
     }
 
-    /// <summary>Der naechste freie Platz mit einem Tile Luft ringsum; die Fahrspuren am rechten Rand moeglichst nicht.</summary>
-    private static Tile? findSpot(Router router, DrainModule module, Tile near, HashSet<Tile> keepFree) {
-        int[,] sum = new int[Router.Size + 1, Router.Size + 1];
-        for(int x = 0; x < Router.Size; x++) {
-            for(int y = 0; y < Router.Size; y++) {
-                Tile t = new Tile(x, y);
-                sum[x + 1, y + 1] = sum[x, y + 1] + sum[x + 1, y] - sum[x, y] + (router.IsBlocked(t) || keepFree.Contains(t) ? 1 : 0);
-            }
-        }
-        Tile? best = null;
-        double bestCost = double.MaxValue;
-        for(int x = 1; x + module.Width < Router.Size; x++) {
-            for(int y = 1; y + module.Height < Router.Size; y++) {
-                int x2 = x + module.Width + 1, y2 = y + module.Height + 1;
-                if(sum[x2, y2] - sum[x - 1, y2] - sum[x2, y - 1] + sum[x - 1, y - 1] > 0) continue;
-                double cost = Math.Abs(x + module.Port.X - near.X) + Math.Abs(y + module.Port.Y - near.Y);
-                if(x2 > firstLane - 3 && x < firstLane + 8) cost += 25;
-                if(cost >= bestCost) continue;
-                bestCost = cost;
-                best = new Tile(x, y);
-            }
-        }
-        return best;
-    }
-
     // --------------------------------------------------------------- Strom
-
-    /// <summary>
-    /// Waehlt so viele Masten, dass jeder Verbraucher versorgt ist: immer den, der am meisten Neues abdeckt.
-    /// Am liebsten in der Inserter-Zeile oder zwischen zwei Maschinen, denn alles andere steht den Rohren im Weg.
-    /// </summary>
-    private List<Tile>? placePoles(Router router, List<(Tile From, Tile To)> consumers, HashSet<Tile> keepFree, HashSet<Tile> good) {
-        Dictionary<Tile, List<int>> covers = new Dictionary<Tile, List<int>>();
-        for(int i = 0; i < consumers.Count; i++) {
-            (Tile from, Tile to) = consumers[i];
-            for(int x = from.X - parts.PoleCover; x <= to.X + parts.PoleCover; x++) {
-                for(int y = from.Y - parts.PoleCover; y <= to.Y + parts.PoleCover; y++) {
-                    Tile t = new Tile(x, y);
-                    if(router.IsBlocked(t) || keepFree.Contains(t)) continue;
-                    if(!covers.TryGetValue(t, out List<int>? list)) covers[t] = list = new List<int>();
-                    list.Add(i);
-                }
-            }
-        }
-        List<Tile> poles = new List<Tile>();
-        HashSet<int> open = Enumerable.Range(0, consumers.Count).ToHashSet();
-        while(open.Count > 0) {
-            Tile pick = default;
-            double best = 0;
-            foreach((Tile t, List<int> list) in covers) {
-                int fresh = 0;
-                foreach(int i in list) if(open.Contains(i)) fresh++;
-                if(fresh == 0) continue;
-                double score = fresh + (good.Contains(t) ? 0.9 : 0);
-                for(int d = 0; d < 4; d++) if(keepFree.Contains(t.Step(d))) score -= 0.45;
-                if(poles.Count > 0 && poles.Any(p => reach(p, t) <= parts.PoleReach)) score += 0.3;
-                if(score > best || (score == best && (t.X, t.Y).CompareTo((pick.X, pick.Y)) < 0)) {
-                    best = score;
-                    pick = t;
-                }
-            }
-            if(best <= 0) return null;
-            poles.Add(pick);
-            open.ExceptWith(covers[pick]);
-            covers.Remove(pick);
-        }
-        return poles;
-    }
-
-    private static double reach(Tile a, Tile b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
 
     /// <summary>Ergaenzt Masten, bis alle mit dem Netz der Stationen verbunden sind.</summary>
     /// <param name="modules">Masten, die schon mit einem Baustein gesetzt sind.</param>
@@ -709,7 +642,7 @@ internal sealed class BlockLayouter {
             double distance = double.MaxValue;
             foreach(Tile p in open) {
                 foreach(Tile q in connected) {
-                    double d = reach(p, q);
+                    double d = LayoutTools.Reach(p, q);
                     if(d >= distance) continue;
                     (near, nearFrom, distance) = (p, q, d);
                 }
@@ -726,8 +659,8 @@ internal sealed class BlockLayouter {
             for(int dx = -r; dx <= r; dx++) {
                 for(int dy = -r; dy <= r; dy++) {
                     Tile t = new Tile(nearFrom.X + dx, nearFrom.Y + dy);
-                    if(reach(t, nearFrom) > parts.PoleReach || !router.IsFree(t)) continue;
-                    double d = reach(t, near!.Value);
+                    if(LayoutTools.Reach(t, nearFrom) > parts.PoleReach || !router.IsFree(t)) continue;
+                    double d = LayoutTools.Reach(t, near!.Value);
                     if(d >= rest - 0.5) continue;
                     (relay, rest) = (t, d);
                 }
@@ -738,33 +671,5 @@ internal sealed class BlockLayouter {
             connected.Add(relay.Value);
         }
         return open.Count == 0;
-    }
-
-    // --------------------------------------------------------------- Ausgabe
-
-    private static LayoutEntity single(string name, Tile t, int dir, JsonObject? extra = null) =>
-        new LayoutEntity(name, t.X + 0.5, t.Y + 0.5, dir * 4, extra);
-
-    private void emit(LayoutResult result, Piece p) {
-        switch(p.Kind) {
-            case PieceKind.Belt:
-                result.Entities.Add(single(parts.Belt, p.At, p.Dir));
-                break;
-            case PieceKind.BeltDown:
-                result.Entities.Add(single(parts.Underground, p.At, p.Dir, new JsonObject { ["type"] = "input" }));
-                break;
-            case PieceKind.BeltUp:
-                result.Entities.Add(single(parts.Underground, p.At, p.Dir, new JsonObject { ["type"] = "output" }));
-                break;
-            case PieceKind.Splitter:
-                result.Entities.Add(new LayoutEntity(parts.Splitter, (p.At.X + p.Side.X) / 2.0 + 0.5, (p.At.Y + p.Side.Y) / 2.0 + 0.5, p.Dir * 4));
-                break;
-            case PieceKind.Pipe:
-                result.Entities.Add(single(parts.Pipe, p.At, 0));
-                break;
-            case PieceKind.PipeDown:
-                result.Entities.Add(single(parts.PipeToGround, p.At, p.Dir));
-                break;
-        }
     }
 }

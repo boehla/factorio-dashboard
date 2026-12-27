@@ -58,6 +58,23 @@ public sealed class RecipeIoDto {
     public double Amount { get; set; }
 }
 
+/// <summary>Brennstoff, mit dem neue Loks losfahren; gilt fuer alle Blueprints.</summary>
+public sealed class LocomotiveFuelDto {
+    /// <summary>Null = womit die Zuege der jeweiligen Ware schon fahren.</summary>
+    public string? Item { get; set; }
+    public int Count { get; set; }
+    /// <summary>Womit die meisten Zuege fahren.</summary>
+    public string? Usual { get; set; }
+    public List<FuelChoiceDto> Choices { get; set; } = new();
+}
+
+public sealed class FuelChoiceDto {
+    public string Name { get; set; } = "";
+    public int Trains { get; set; }
+    /// <summary>So viel passt in eine Lok.</summary>
+    public int Max { get; set; }
+}
+
 public sealed class SupplyChainService : IHostedService {
     /// <summary>Haelt ein Item dauerhaft fuer vorhanden, ohne Zugstation.</summary>
     public const string FlagOnSite = "onsite";
@@ -147,6 +164,10 @@ public sealed class SupplyChainService : IHostedService {
                 item_name       TEXT NOT NULL,
                 flag            TEXT NOT NULL,
                 PRIMARY KEY (surface, item_name, flag)
+            );
+            CREATE TABLE IF NOT EXISTS planner_settings (
+                key             TEXT PRIMARY KEY,
+                value           TEXT NOT NULL
             );
             PRAGMA journal_mode=WAL;
             PRAGMA foreign_keys=ON;";
@@ -355,6 +376,53 @@ public sealed class SupplyChainService : IHostedService {
         return flags;
     }
 
+    // ---- Einstellungen fuer alle Blueprints ----
+
+    private const string fuelSetting = "locomotive_fuel";
+    private static readonly JsonSerializerOptions camelCase = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+    public async Task<LocomotiveFuel> GetLocomotiveFuelAsync() {
+        using(SqliteConnection conn = new SqliteConnection(connStr)) {
+            await conn.OpenAsync();
+            using(SqliteCommand cmd = conn.CreateCommand()) {
+                cmd.CommandText = "SELECT value FROM planner_settings WHERE key = $k";
+                cmd.Parameters.AddWithValue("$k", fuelSetting);
+                LocomotiveFuel? saved = await cmd.ExecuteScalarAsync() is string value ? JsonSerializer.Deserialize<LocomotiveFuel>(value, camelCase) : null;
+                return saved ?? new LocomotiveFuel(null, LocomotiveFuel.Standard);
+            }
+        }
+    }
+
+    public async Task SetLocomotiveFuelAsync(LocomotiveFuel fuel) {
+        using(SqliteConnection conn = new SqliteConnection(connStr)) {
+            await conn.OpenAsync();
+            using(SqliteCommand cmd = conn.CreateCommand()) {
+                cmd.CommandText = "INSERT INTO planner_settings (key, value) VALUES ($k, $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+                cmd.Parameters.AddWithValue("$k", fuelSetting);
+                cmd.Parameters.AddWithValue("$v", JsonSerializer.Serialize(fuel, camelCase));
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    /// <summary>Was zur Wahl steht: womit Zuege schon fahren und was sich sonst schon herstellen laesst.</summary>
+    public async Task<LocomotiveFuelDto> GetLocomotiveFuelOptionsAsync(string surface) {
+        LocomotiveFuel fuel = await GetLocomotiveFuelAsync();
+        TrainGroupIndex groups = new TrainGroupIndex(view.Get("train_groups")?.Data ?? default);
+        ProductionCatalog catalog = productionCatalog(surface);
+        const string locomotive = "locomotive";
+        List<string> names = proto.Items.Values
+            .Where(i => i.FuelValue > 0 && proto.Logistics.ContainsKey(locomotive) && catalog.Burns(locomotive, i.Name) && catalog.CanBuild(i.Name))
+            .Select(i => i.Name).Concat(groups.FuelUse.Keys).Distinct().ToList();
+        if(fuel.Item != null && !names.Contains(fuel.Item)) names.Add(fuel.Item);
+        return new LocomotiveFuelDto {
+            Item = fuel.Item, Count = fuel.Count, Usual = groups.CommonFuel,
+            Choices = names.OrderByDescending(n => groups.FuelUse.GetValueOrDefault(n)).ThenBy(n => n, StringComparer.Ordinal).Select(n => new FuelChoiceDto {
+                Name = n, Trains = groups.FuelUse.GetValueOrDefault(n), Max = catalog.FuelStacks(locomotive, n, int.MaxValue).Sum()
+            }).ToList()
+        };
+    }
+
     // ---- Planner ----
 
     /// <summary>Chain mit Live-Zustand an jedem Knoten.</summary>
@@ -415,6 +483,7 @@ public sealed class SupplyChainService : IHostedService {
     public async Task<StationBlockPlan?> BlueprintAsync(string surface, string recipe, string? item, StationBlockOptions options,
             bool asShown, CancellationToken cancel) {
         if(!proto.Loaded || !proto.Recipes.TryGetValue(recipe, out RecipeProto? r)) return null;
+        options.Fuel = await GetLocomotiveFuelAsync();
         string key = JsonSerializer.Serialize(new { surface, recipe, item, options });
         await blueprintGate.WaitAsync(cancel);
         try {
@@ -450,6 +519,7 @@ public sealed class SupplyChainService : IHostedService {
             Crafters = proto.Crafters, Logistics = proto.Logistics, Modules = proto.Modules, Items = proto.Items, Fluids = proto.Fluids,
             Recipes = proto.Recipes,
             CanBuild = item => recipes.ProducedBy(item).Any(r => !RecipeIndex.IsDisposal(r) && available.TierOf(r) == RecipeTier.Available),
+            Unlocked = name => proto.Recipes.TryGetValue(name, out RecipeProto? r) && available.TierOf(r) == RecipeTier.Available,
             Suppliers = item => provides.TryGetValue(item, out TrainItemInfo? info) ? info.StationCount : 0
         };
     }

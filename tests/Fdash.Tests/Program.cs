@@ -1015,7 +1015,7 @@ ProductionCatalog blockCatalog = new ProductionCatalog {
 StationBlockPlanner blockPlanner = new StationBlockPlanner(bpGroups, bpStations, new HashSet<string> { "brine" }, blockCatalog);
 static (double W, double H) FootprintOf(JsonObject e) {
     (double w, double h) = (string)e["name"]! switch {
-        "plant" => (5, 5), "stove" or "py-burner" or "py-sinkhole" or "storage-tank" or "py-ze" => (3, 3), "wpu-mk01" => (6, 6),
+        "plant" => (5, 5), "stove" or "py-burner" or "py-sinkhole" or "storage-tank" or "py-ze" or "well" or "digger" or "washer" or "reactor" => (3, 3), "wpu-mk01" => (6, 6),
         "splitter" => (2, 1), "pump" or "arithmetic-combinator" or "decider-combinator" or "selector-combinator" => (1, 2),
         "train-stop" or "straight-rail" => (2, 2), _ => (1, 1)
     };
@@ -1068,11 +1068,16 @@ static string? BlockFault(StationBlockPlan plan, string building) {
         return seen;
     }
     List<(int X, int Y, bool Load)> hands = new List<(int, int, bool)>();
+    // Wo die Inserter der Stationen ablegen und abholen.
+    List<(int X, int Y)> fed = new List<(int, int)>();
+    HashSet<(int X, int Y)> fetched = new HashSet<(int, int)>();
     foreach(JsonObject e in all.Where(e => ((string)e["name"]!).EndsWith("inserter"))) {
         int dir = DirOf(e), reach = (string)e["name"]! == "long-handed-inserter" ? 2 : 1;
         (int X, int Y) here = TilesOf(e)[0], grab = Step(here, dir, reach), drop = Step(here, (dir + 2) % 4, reach);
         if(NameAt(drop) == building) hands.Add((grab.X, grab.Y, true));
         if(NameAt(grab) == building) hands.Add((drop.X, drop.Y, false));
+        if(IsBelt(drop) && NameAt(grab) != building) fed.Add(drop);
+        if(IsBelt(grab) && NameAt(drop) != building) fetched.Add(grab);
     }
     if(hands.Count == 0) return "no inserters";
     foreach(JsonObject e in all.Where(e => (string)e["name"]! == "underground-belt")) {
@@ -1081,11 +1086,11 @@ static string? BlockFault(StationBlockPlan plan, string building) {
         JsonObject? other = Enumerable.Range(1, 9).Select(n => Step(here, dir, n)).Where(t => NameAt(t) == "underground-belt" && DirOf(at[t]) % 2 == dir % 2).Select(t => at[t]).FirstOrDefault();
         if(other == null || (string?)other["type"] == (string?)e["type"]) return $"underground at {here} has no other end";
     }
-    HashSet<(int, int)> supplied = Flood(all.Where(e => (string)e["name"]! == "transport-belt" && (double)e["position"]!["x"]! < 89).Select(e => TilesOf(e)[0]));
+    HashSet<(int, int)> supplied = Flood(fed);
     foreach((int x, int y, bool load) in hands.Where(h => h.Load)) if(!supplied.Contains((x, y))) return $"belt at {x},{y} gets nothing";
     foreach((int x, int y, bool load) in hands.Where(h => !h.Load)) {
         HashSet<(int X, int Y)> ends = Flood(new[] { (x, y) });
-        bool station = ends.Any(t => t.X < 89), burner = ends.Any(t => NameAt(Step(t, 3, 2)) == "py-burner" || NameAt(Step(t, 1, 2)) == "py-burner");
+        bool station = ends.Any(fetched.Contains), burner = ends.Any(t => NameAt(Step(t, 3, 2)) == "py-burner" || NameAt(Step(t, 1, 2)) == "py-burner");
         if(!station && !burner) return $"output at {x},{y} leads nowhere";
     }
     return null;
@@ -1106,6 +1111,132 @@ Check("block: every size either works or says why", Enumerable.Range(1, 20).All(
 }));
 StationBlockPlan tooMany = blockPlanner.Plan(simple, null, new StationBlockOptions { Machines = 200 });
 Check("block: too many machines are refused", tooMany is { Error: "no_layout", Blueprint: null } && tooMany.Production!.Failure != null);
+
+StationBlockPlan PlanMost(RecipeProto recipe, int wide, int high) =>
+    blockPlanner.Plan(recipe, null, new StationBlockOptions { Most = true, CellsWide = wide, CellsHigh = high });
+Dictionary<(int, int), StationBlockPlan> packed = new[] { (1, 1), (1, 2), (2, 1), (2, 2) }.ToDictionary(s => s, s => PlanMost(simple with { EnergyRequired = 20 }, s.Item1, s.Item2));
+Check("dense: as many machines as possible, in every block size", packed.All(p => BlockFault(p.Value, "plant") == null
+    && CountOf(p.Value, "plant") == p.Value.Production!.Machines));
+Check("dense: more room holds more machines", packed[(1, 1)].Production!.Machines >= tooMany.Production!.Fits
+    && packed[(1, 2)].Production!.Machines > packed[(1, 1)].Production!.Machines && packed[(2, 2)].Production!.Machines > packed[(2, 1)].Production!.Machines);
+Check("dense: the flows belong to the machines that were placed", packed.Values.All(p =>
+    Math.Abs(p.Production!.Flows.First(f => f.Item == "steel").PerMin - 6 * p.Production.Machines) < 1e-6));
+Check("dense: everything stays on the free ground of the cells", packed.All(p => BlueprintOf(p.Value)["entities"]!.AsArray().Select(e => e!.AsObject())
+    .Where(e => (string)e["name"]! is "plant" or "inserter" or "long-handed-inserter").All(e => {
+        (double w, double h) = FootprintOf(e);
+        double x = (double)e["position"]!["x"]!, y = (double)e["position"]!["y"]!;
+        return x - w / 2 >= 8 && y - h / 2 >= 8 && x + w / 2 <= p.Key.Item1 * 128 - 8 && y + h / 2 <= p.Key.Item2 * 128 - 8;
+    })));
+Check("dense: stations stay in the lower left cell", EntitiesOf(BlueprintOf(packed[(2, 2)]), "train-stop")
+    .All(e => (double)e["position"]!["x"]! < 128 && (double)e["position"]!["y"]! > 128));
+StationBlockPlan wideBlock = blockPlanner.Plan(simple, null, new StationBlockOptions { Machines = 30, CellsWide = 2, CellsHigh = 1 });
+Check("dense: a fixed number is met exactly", BlockFault(wideBlock, "plant") == null && CountOf(wideBlock, "plant") == 30);
+
+static List<string> NamesInOrder(StationBlockPlan p) => BlueprintOf(p)["entities"]!.AsArray().Select(e => (string)e!["name"]!).ToList();
+Check("block: lamps stand next to poles and are built last", new[] { plainBlock, packed[(1, 1)] }.All(p => {
+    List<string> names = NamesInOrder(p);
+    int last = names.FindLastIndex(n => n != "small-lamp");
+    List<(double X, double Y)> poles = EntitiesOf(BlueprintOf(p), "medium-electric-pole").Select(e => ((double)e["position"]!["x"]!, (double)e["position"]!["y"]!)).ToList();
+    List<JsonObject> lamps = BlueprintOf(p)["entities"]!.AsArray().Skip(last + 1).Select(e => e!.AsObject()).ToList();
+    return lamps.Count > 5 && lamps.All(l => poles.Any(q => Math.Max(Math.Abs(q.X - (double)l["position"]!["x"]!), Math.Abs(q.Y - (double)l["position"]!["y"]!)) <= 3));
+}));
+
+ProductionCatalog fuelCatalog = new ProductionCatalog {
+    Crafters = blockCatalog.Crafters, Modules = blockCatalog.Modules, Fluids = blockCatalog.Fluids, Recipes = blockCatalog.Recipes, CanBuild = blockCatalog.CanBuild,
+    Logistics = blockCatalog.Logistics.Values.Append(new LogisticProto { Name = "locomotive", Type = "locomotive", Slots = 3, Energy = new EnergyProto { Type = "burner", FuelCategories = new List<string> { "biomass" } } })
+        .ToDictionary(p => p.Name),
+    Items = new[] {
+        new ItemProto { Name = "raw-fiber", StackSize = 100, FuelValue = 1, FuelCategories = new List<string> { "biomass" } },
+        new ItemProto { Name = "coal", StackSize = 50, FuelValue = 1, FuelCategories = new List<string> { "chemical" } }
+    }.ToDictionary(i => i.Name)
+};
+List<(string Name, int Count)> FuelIn(string? item, int count) {
+    StationBlockPlan p = new StationBlockPlanner(bpGroups, bpStations, new HashSet<string>(), fuelCatalog)
+        .Plan(simple, null, new StationBlockOptions { Fuel = new LocomotiveFuel(item, count) });
+    JsonObject loco = EntitiesOf(BlueprintOf(p), "locomotive")[0];
+    return (loco["items"]?.AsArray() ?? new JsonArray()).SelectMany(i => i!["items"]!["in_inventory"]!.AsArray()
+        .Select((s, at) => ((string)i["id"]!["name"]!, (int)s!["stack"]! == at ? (int)s["count"]! : -1))).ToList();
+}
+string usualFuel = FuelIn(null, 50)[0].Name;
+Check("trains: the chosen fuel is spread over the locomotive's slots", FuelIn("raw-fiber", 191).SequenceEqual(new[] { ("raw-fiber", 100), ("raw-fiber", 91) }));
+Check("trains: no more fuel than fits, and none if none is wanted", FuelIn("raw-fiber", 9999).Sum(f => f.Count) == 300 && FuelIn("raw-fiber", 0).Count == 0);
+Check("trains: a fuel the locomotive cannot burn is not used", FuelIn("coal", 50)[0].Name == usualFuel);
+
+// Vor Ort hergestellte Zutaten: Wasser aus dem Nichts, Schlamm ueber zwei Schritte, Setzlinge aus dem Produkt selbst.
+static CrafterProto Site(string name, params FluidBoxProto[] boxes) => Works(name, 3, "electric", boxes) with { Categories = new List<string> { name } };
+static RecipeProto SiteRecipe(string building, double seconds, RecipeIo product, params RecipeIo[] ingredients) =>
+    BlockRecipe("make-" + product.Name, seconds, new[] { product }, ingredients) with { Category = building, Categories = new List<string> { building } };
+ProductionCatalog SiteCatalog(Func<string, bool> unlocked) => new ProductionCatalog {
+    Crafters = blockCatalog.Crafters.Concat(new[] {
+        Site("well", PipeBox("output", 0, -1, 0)), Site("digger", PipeBox("input", 0, -1, 0)), Site("washer", PipeBox("input", 0, -1, 0), PipeBox("output", 1, 0, 4)), Site("reactor")
+    }).ToList(),
+    Logistics = blockCatalog.Logistics, Modules = blockCatalog.Modules, Items = blockCatalog.Items, Fluids = blockCatalog.Fluids,
+    Recipes = blockCatalog.Recipes.Values.Concat(new[] {
+        SiteRecipe("well", 1, Liquid("water", 300)), SiteRecipe("digger", 1, Solid("soil", 2), Liquid("water", 50)),
+        SiteRecipe("washer", 1, Liquid("sludge", 100), Solid("soil", 1), Liquid("water", 50)), SiteRecipe("reactor", 2, Solid("sprout", 2), Solid("sponge", 1))
+    }).ToDictionary(r => r.Name),
+    CanBuild = _ => true, Unlocked = unlocked, Suppliers = ware => ware == "sprout" ? 0 : 1
+};
+StationBlockPlan SitePlan(RecipeProto recipe, StationBlockOptions options, Func<string, bool>? unlocked = null) =>
+    new StationBlockPlanner(bpGroups, bpStations, new HashSet<string>(), SiteCatalog(unlocked ?? (_ => true))).Plan(recipe, null, options);
+static Dictionary<string, string> Making(params string[] wares) => wares.ToDictionary(w => w, _ => "make");
+RecipeProto wet = BlockRecipe("wet", 2, new[] { Solid("gear", 1) }, Solid("steel", 1), Liquid("water", 100));
+StationBlockPlan ownWater = SitePlan(wet, new StationBlockOptions { Machines = 6, Sources = Making("water") });
+Check("on site: pumps in the block replace the water station", BlockFault(ownWater, "plant") == null && CountOf(ownWater, "well") == 2 && CountOf(ownWater, "train-stop") == 2
+    && ownWater.Production!.Flows.First(f => f.Item == "water") is { Source: "make", Stations: 0 } && ownWater.Production.Site.Single() is { Building: "well", Count: 2 });
+Check("on site: without a choice the train brings it, and all choices are listed", SitePlan(wet, new StationBlockOptions { Machines = 6 }).Production!.Flows.First(f => f.Item == "water") is { Source: "station" } offered
+    && offered.Sources.SequenceEqual(new[] { "station", "make", "open" }));
+Check("on site: what no train delivers yet is made in the block by default", SitePlan(BlockRecipe("grow-sponge", 4, new[] { Solid("sponge", 1) }, Solid("sprout", 1), Liquid("water", 20)),
+    new StationBlockOptions { Machines = 4 }).Production!.Flows.Where(f => f.Source != null).Select(f => f.Source).SequenceEqual(new[] { "make", "station" }));
+Check("on site: a recipe that is not researched yet is not offered", !SitePlan(wet, new StationBlockOptions { Machines = 6, Sources = Making("water") }, _ => false)
+    .Production!.Flows.First(f => f.Item == "water").Sources.Contains("make"));
+RecipeProto sponge = BlockRecipe("grow-sponge", 4, new[] { Solid("sponge", 1) }, Solid("sprout", 1), Liquid("sludge", 20));
+StationBlockPlan ownSprouts = SitePlan(sponge, new StationBlockOptions { Machines = 24, Sources = Making("sprout", "sludge") });
+Check("on site: a chain of several steps and a feedback loop fit in", BlockFault(ownSprouts, "plant") == null && CountOf(ownSprouts, "plant") == 24 && CountOf(ownSprouts, "train-stop") == 1
+    && ownSprouts.Production!.Site.Select(s => s.Building).Order().SequenceEqual(new[] { "digger", "reactor", "washer", "well" })
+    && ownSprouts.Production.Site.All(s => CountOf(ownSprouts, s.Building) == s.Count));
+Check("on site: what goes back into the loop is not delivered", Math.Abs(ownSprouts.Production!.Flows.First(f => f.Item == "sponge").PerMin - 24 * 15 / 2.0) < 1e-6);
+Check("on site: the loop starts from a stock ordered for its machines", ownSprouts.Production.Starter is { Item: "sponge", Building: "reactor" } stock
+    && EntitiesOf(BlueprintOf(ownSprouts), "reactor") is var reactors && reactors.Count == stock.Buildings && stock.Each * stock.Buildings * 2 >= 24
+    && reactors.All(r => (int)r["items"]![0]!["items"]!["in_inventory"]![0]!["count"]! == stock.Each && (string)r["items"]![0]!["id"]!["name"]! == "sponge"));
+// Eine einzige Schlange vom ersten bis zum letzten Verbraucher: An einem Splitter bekaeme sonst ein Ast lange nichts von den knappen Setzlingen.
+static int OnOneBelt(JsonObject bp, string from, string to) {
+    Dictionary<(int X, int Y), JsonObject> at = new Dictionary<(int, int), JsonObject>();
+    foreach(JsonObject e in bp["entities"]!.AsArray().Select(e => e!.AsObject()).Where(e => (string)e["name"]! == from || (string)e["name"]! == to
+        || (string)e["name"]! is "transport-belt" or "underground-belt" || ((string)e["name"]!).EndsWith("inserter"))) foreach((int, int) t in TilesOf(e)) at.TryAdd(t, e);
+    string NameAt((int, int) t) => at.TryGetValue(t, out JsonObject? e) ? (string)e["name"]! : "";
+    (int X, int Y) Step((int X, int Y) t, int dir, int n = 1) => (t.X + n * new[] { 0, 1, 0, -1 }[dir], t.Y + n * new[] { -1, 0, 1, 0 }[dir]);
+    List<((int X, int Y) Grab, (int X, int Y) Drop)> hands = EntitiesOf(bp, "inserter").Concat(EntitiesOf(bp, "fast-inserter")).Concat(EntitiesOf(bp, "long-handed-inserter")).Select(e => {
+        int dir = (int)(e["direction"] ?? 0)! / 4, reach = (string)e["name"]! == "long-handed-inserter" ? 2 : 1;
+        return (Step(TilesOf(e)[0], dir, reach), Step(TilesOf(e)[0], (dir + 2) % 4, reach));
+    }).ToList();
+    return hands.Where(h => NameAt(h.Grab) == from).Max(start => {
+        HashSet<(int, int)> path = new HashSet<(int, int)>();
+        for((int X, int Y) t = start.Drop; NameAt(t) is "transport-belt" or "underground-belt" && path.Add(t); ) {
+            int dir = (int)(at[t]["direction"] ?? 0)! / 4;
+            t = (string?)at[t]["type"] == "input" ? Step(t, dir, Enumerable.Range(1, 5).First(n => (string?)(at.GetValueOrDefault(Step(t, dir, n)) ?? new JsonObject())["type"] == "output")) : Step(t, dir);
+        }
+        return hands.Where(h => path.Contains(h.Grab) && NameAt(h.Drop) == to).Select(h => at[h.Drop]).Distinct().Count();
+    });
+}
+Check("on site: scarce seedlings travel on one belt past every machine", OnOneBelt(BlueprintOf(ownSprouts), "reactor", "plant") == 24);
+
+// Zwei Ausgaenge nebeneinander verbindet das Spiel nicht; nur ein Durchgang reicht ein Fluid von Maschine zu Maschine weiter.
+StationBlockPlan Ducted(string flow) => new StationBlockPlanner(bpGroups, bpStations, new HashSet<string>(), new ProductionCatalog {
+    Crafters = new List<CrafterProto> { Works("plant", 5, "electric", new FluidBoxProto { Kind = "output", Connections = new List<FluidConnectionProto> {
+        new FluidConnectionProto { X = -2, Y = 0, Direction = 12, Flow = flow }, new FluidConnectionProto { X = 2, Y = 0, Direction = 4, Flow = flow } } }) },
+    Logistics = blockCatalog.Logistics, Modules = blockCatalog.Modules, Items = blockCatalog.Items, Fluids = blockCatalog.Fluids, Recipes = blockCatalog.Recipes, CanBuild = _ => true
+}).Plan(BlockRecipe("ducted", 2, new[] { Liquid("steam", 10) }, Solid("steel", 1)), null, new StationBlockOptions { Machines = 12, CellsWide = 2 });
+int PipedMachines(StationBlockPlan p) {
+    HashSet<(int, int)> pipes = EntitiesOf(BlueprintOf(p), "pipe").Concat(EntitiesOf(BlueprintOf(p), "pipe-to-ground")).Select(e => TilesOf(e)[0]).ToHashSet();
+    return EntitiesOf(BlueprintOf(p), "plant").Count(e => {
+        (int x, int y) = ((int)Math.Floor((double)e["position"]!["x"]!), (int)Math.Floor((double)e["position"]!["y"]!));
+        bool upright = (int)(e["direction"] ?? 0)! % 8 == 0;
+        return upright ? pipes.Contains((x - 3, y)) || pipes.Contains((x + 3, y)) : pipes.Contains((x, y - 3)) || pipes.Contains((x, y + 3));
+    });
+}
+Check("dense: fluids pass from machine to machine only through real passages",
+    Ducted("output").Production!.Ok && PipedMachines(Ducted("output")) == 12 && Ducted("input-output").Production!.Ok && PipedMachines(Ducted("input-output")) < 12);
 
 RecipeProto dirty = BlockRecipe("dirty", 2, new[] { Solid("gear", 2), Solid("gravel", 1), Liquid("gas", 100) }, Solid("steel", 2));
 StationBlockPlan ByMode(string mode) => blockPlanner.Plan(dirty, "gear", new StationBlockOptions {

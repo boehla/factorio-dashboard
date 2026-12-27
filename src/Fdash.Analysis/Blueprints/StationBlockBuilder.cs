@@ -5,7 +5,7 @@ using Fdash.Analysis.Blueprints.Layout;
 namespace Fdash.Analysis.Blueprints;
 
 /// <summary>Ein Zug, der an seiner Station im Blueprint steht: eine Lok, ein Waggon.</summary>
-public sealed record BlockTrain(string Group, JsonArray Records, JsonArray Interrupts, string Locomotive, string Wagon, string? Fuel) {
+public sealed record BlockTrain(string Group, JsonArray Records, JsonArray Interrupts, string Locomotive, string Wagon, string? Fuel, IReadOnlyList<int> FuelStacks) {
     /// <summary>Fahrplan mit zwei Halten: laden bis voll, abladen bis leer.</summary>
     public static JsonArray Shuttle(string load, string unload) => new JsonArray(stop(load, "full"), stop(unload, "empty"));
 
@@ -35,12 +35,14 @@ public sealed class StationBlockBuilder {
     private const int gapAboveItem = 8;
     // Ein Zug faehrt erst selbst los, wenn diese Menge ganz geliefert ist. Mehr
     // als die 45, unter denen die Interrupts tanken schicken, aber nicht viel mehr.
-    private const int startFuel = 50;
     private const string pole = "medium-electric-pole";
+    private const string lamp = "small-lamp";
     private const string pipeToGround = "pipe-to-ground";
     // Erste Spalte rechts der Schleifengleise und ihrer Signale.
     private const int rightOfLoops = 89;
     private const double poleReach = 9;
+    /// <summary>So weit reichen die Kurven des Gleisrings vom Zellrand in die Ecken.</summary>
+    internal const int FieldCorner = 12;
     private const int copperWire = 5;
     // Factorio 2.1.28, der Stand der Module.
     private const long gameVersion = 562954250223620;
@@ -52,18 +54,25 @@ public sealed class StationBlockBuilder {
     private readonly List<(int A, int PortA, int B, int PortB)> wires = new List<(int, int, int, int)>();
     private readonly Dictionary<(string, double, double, int), int> placed = new Dictionary<(string, double, double, int), int>();
     private readonly List<(int Id, double X, double Y)> poles = new List<(int, double, double)>();
+    private readonly List<Tile> lamps = new List<Tile>();
     private readonly JsonArray schedules = new JsonArray();
     private readonly JsonArray couplings = new JsonArray();
     private readonly bool production;
-    private readonly bool[,] taken = new bool[cellSize, cellSize];
+    private readonly bool[,] taken;
+    // Die Stationen stehen in der untersten Zelle; darueber beginnt das Feld entsprechend hoeher.
+    private readonly int shift;
     private List<int>? heights;
 
     /// <param name="production">
     /// Der Block bekommt auch Maschinen: Belts und Rohre der Stationen enden dann gleich rechts der Schleifen,
     /// damit der <see cref="BlockLayouter"/> dort anschliessen kann.
     /// </param>
-    public StationBlockBuilder(bool production = false) {
+    /// <param name="cellsWide">Zellen nebeneinander; die Stationen stehen links unten.</param>
+    /// <param name="cellsHigh">Zellen uebereinander. Die Gleise zwischen den Zellen muss der Benutzer entfernen.</param>
+    public StationBlockBuilder(bool production = false, int cellsWide = 1, int cellsHigh = 1) {
         this.production = production;
+        taken = new bool[cellsWide * cellSize, cellsHigh * cellSize];
+        shift = (cellsHigh - 1) * cellSize;
     }
 
     public int EntityCount => entities.Count;
@@ -74,8 +83,8 @@ public sealed class StationBlockBuilder {
     private void placeStations() {
         if(heights != null) return;
         heights = new List<int>();
-        placeModule("base", 0, 0, null);
-        int y = lowestStopY;
+        placeModule("base", 0, shift, null);
+        int y = shift + lowestStopY;
         for(int i = slots.Count - 1; i >= 0; i--) {
             heights.Insert(0, y);
             y -= slots[i].Station.Type == "fluid" ? gapAboveFluid : gapAboveItem;
@@ -107,9 +116,15 @@ public sealed class StationBlockBuilder {
                 for(int x = rightOfLoops; x < 100; x++) for(int y = 4; y <= 10; y++) taken[x, heights![i] + y] = true;
             }
         }
+        // In den aeusseren Ecken liegen die Kurven des Gleisrings und ihre Signale.
+        for(int x = 0; x < FieldCorner; x++) {
+            for(int y = 0; y < FieldCorner; y++) {
+                foreach(int cx in new[] { x, taken.GetLength(0) - 1 - x }) foreach(int cy in new[] { y, taken.GetLength(1) - 1 - y }) taken[cx, cy] = true;
+            }
+        }
         return new Ground {
             Taken = taken,
-            TopLimit = (heights!.Count > 0 ? heights[0] : lowestStopY) - 4,
+            TopLimit = (heights!.Count > 0 ? heights[0] : shift + lowestStopY) - 4,
             Terminals = terminals,
             Poles = poles.Select(p => (p.X, p.Y)).ToList()
         };
@@ -127,6 +142,7 @@ public sealed class StationBlockBuilder {
             int id = append(e);
             if(p.Name == pole) poles.Add((id, p.X, p.Y));
         }
+        lamps.AddRange(layout.Lamps);
     }
 
     public JsonObject Build(string label, string icon, string iconType) {
@@ -135,6 +151,7 @@ public sealed class StationBlockBuilder {
             if(slots[i].Train != null) placeTrain(slots[i].Train!, heights![i]);
         }
         connectPoles();
+        foreach(Tile t in lamps) append(new JsonObject { ["name"] = lamp, ["position"] = position(t.X + 0.5, t.Y + 0.5) });
 
         JsonObject signal = new JsonObject { ["name"] = icon };
         if(iconType != "item") signal["type"] = iconType;
@@ -200,7 +217,7 @@ public sealed class StationBlockBuilder {
         else if(kind == "pump" || kind.EndsWith("-combinator", StringComparison.Ordinal)) w = h = 2;
         for(int i = (int)Math.Floor(x - w / 2); i < x + w / 2; i++) {
             for(int j = (int)Math.Floor(y - h / 2); j < y + h / 2; j++) {
-                if(i >= 0 && j >= 0 && i < cellSize && j < cellSize) taken[i, j] = true;
+                if(i >= 0 && j >= 0 && i < taken.GetLength(0) && j < taken.GetLength(1)) taken[i, j] = true;
             }
         }
     }
@@ -209,11 +226,11 @@ public sealed class StationBlockBuilder {
         JsonObject loco = new JsonObject {
             ["name"] = train.Locomotive, ["position"] = position(stopX + 3, stopY + 2), ["orientation"] = 0.75
         };
-        if(train.Fuel != null) {
+        if(train.Fuel != null && train.FuelStacks.Count > 0) {
             loco["items"] = new JsonArray(new JsonObject {
                 ["id"] = new JsonObject { ["name"] = train.Fuel },
                 ["items"] = new JsonObject {
-                    ["in_inventory"] = new JsonArray(new JsonObject { ["inventory"] = 1, ["stack"] = 0, ["count"] = startFuel })
+                    ["in_inventory"] = new JsonArray(train.FuelStacks.Select((n, i) => (JsonNode)new JsonObject { ["inventory"] = 1, ["stack"] = i, ["count"] = n }).ToArray())
                 }
             });
         }

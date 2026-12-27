@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChainSummary, SupplyChain, SupplyNode } from "../../lib/types";
 import { nodesFromRecipe, plannerApi, type RecipeInfo } from "../../lib/planner";
 import { ItemIcon } from "../ItemIcon";
+import { BlueprintButton } from "./BlueprintDialog";
 import { ItemPicker } from "./ItemPicker";
 import { RecipePicker } from "./RecipePicker";
 import { nodeId, Rows } from "./ChainTree";
@@ -177,6 +178,10 @@ export function ChainCard({ chain, summary, surface, items, recipe, expanded, hi
               : "Erst möglich, wenn alle Spieldaten da sind"}>
             {busy ? "rechnet…" : "Zerlegen"}
           </button>
+          {/* In der Bauliste steht nur, was fehlt. Hier geht es auch für ein Ziel, das es schon gibt. */}
+          {chain.recipeName && (
+            <BlueprintButton key={chain.recipeName} className={`${btn} text-gray-400`} surface={surface} item={chain.targetItem} recipes={[chain.recipeName]} />
+          )}
           <button className={`${btn} ${confirmDelete ? "border-crit text-crit" : "text-gray-400"}`}
             onBlur={() => setConfirmDelete(false)}
             onClick={() => confirmDelete ? onDelete() : setConfirmDelete(true)}>

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Fdash.Analysis.Blueprints.Layout;
@@ -19,12 +18,9 @@ public sealed partial class StationBlockPlanner {
     private const string deliverSuffix = "[virtual-signal=signal-input]";
     private const string requestSuffix = "[virtual-signal=signal-output]";
 
-    private const int maxMachines = 200;
-    private static readonly TimeSpan solveLimit = TimeSpan.FromSeconds(12), searchLimit = TimeSpan.FromSeconds(5);
-    // Hier hilft vielleicht ein anderes Gebaeude: groesser, mit anderen Anschluessen oder ohne Brennstoff.
-    private static readonly HashSet<string> buildingFailures = new HashSet<string> { "too_many_solids", "inserter_limit", "no_fuel", "heat", "special_pipes" };
-    // Daran aendert eine kleinere Zahl an Maschinen etwas.
-    private static readonly HashSet<string> sizeFailures = new HashSet<string> { "too_many_stations", "belt_limit", "fluid_limit", "no_space", "no_route", "timeout" };
+    private const int maxMachines = 1000;
+    /// <summary>So viele Zellen darf ein Block breit und hoch sein.</summary>
+    public const int MaxCells = 2;
 
     private readonly TrainGroupIndex groups;
     private readonly IReadOnlyDictionary<string, int> stations;
@@ -57,7 +53,7 @@ public sealed partial class StationBlockPlanner {
             TrainDataKnown = groups.Known,
             MaxStations = StationBlockBuilder.MaxStations
         };
-        if(options.Machines > 0 && catalog != null) {
+        if((options.Machines > 0 || options.Most) && catalog != null) {
             planProduction(plan, recipe, main, options, catalog, cancel);
             return plan;
         }
@@ -68,7 +64,7 @@ public sealed partial class StationBlockPlanner {
             plan.Error = "too_many_stations";
         } else {
             StationBlockBuilder builder = new StationBlockBuilder();
-            foreach(BlockStation s in included) builder.Add(s, s.Train ? trainFor(s) : null);
+            foreach(BlockStation s in included) builder.Add(s, s.Train ? trainFor(s, options.Fuel) : null);
             plan.Blueprint = BlueprintCodec.Encode(builder.Build($"Block {main}", main, iconType(recipe, main)));
             plan.Entities = builder.EntityCount;
             plan.Trains = included.Count(s => s.Train);
@@ -85,9 +81,13 @@ public sealed partial class StationBlockPlanner {
     /// </summary>
     private void planProduction(StationBlockPlan plan, RecipeProto recipe, string main, StationBlockOptions options, ProductionCatalog catalog,
             CancellationToken cancel) {
-        bool local(string name) => options.Include.TryGetValue($"{BlockStation.Request}:{name}", out bool include) ? !include : onSite.Contains(name);
+        string? source(string name) {
+            if(options.Sources.TryGetValue(name, out string? wanted)) return wanted;
+            if(options.Include.TryGetValue($"{BlockStation.Request}:{name}", out bool include)) return include ? IngredientSources.Station : null;
+            return onSite.Contains(name) ? null : catalog.Suppliers(name) > 0 ? IngredientSources.Station : IngredientSources.Unsupplied;
+        }
         ProductionBlock block(int machines, string? building, double load) =>
-            new ProductionBlock(catalog, recipe, machines, building, main, options.Byproducts, local, load);
+            new ProductionBlock(catalog, recipe, machines, building, main, options.Byproducts, source, load);
 
         List<BlockStation> wares = plan.Stations.ToList();
         void stationsFor(BlockProduction p) {
@@ -104,59 +104,24 @@ public sealed partial class StationBlockPlanner {
             }
         }
 
-        StationBlockBuilder builder = new StationBlockBuilder(true);
+        int wide = Math.Clamp(options.CellsWide, 1, MaxCells), high = Math.Clamp(options.CellsHigh, 1, MaxCells);
+        StationBlockBuilder builder = new StationBlockBuilder(true, wide, high);
         BlockStation stationOf(Stop stop) => wares.First(s => s.Key == (stop.Ware.Output ? BlockStation.Deliver : BlockStation.Request) + ":" + stop.Ware.Name);
         Ground prepare(IReadOnlyList<Stop> stops) {
-            builder = new StationBlockBuilder(true);
-            foreach(BlockStation s in stops.Select(stationOf)) builder.Add(s, s.Train ? trainFor(s) : null);
+            builder = new StationBlockBuilder(true, wide, high);
+            foreach(BlockStation s in stops.Select(stationOf)) builder.Add(s, s.Train ? trainFor(s, options.Fuel) : null);
             return builder.Survey(stops);
         }
-        bool solve(ProductionBlock b, TimeSpan limit) {
+        bool classic(ProductionBlock b, TimeSpan limit) {
             stationsFor(b.Plan);
             return b.Solve(prepare, limit, cancel);
         }
-
-        int machines = Math.Min(options.Machines, maxMachines);
-        ProductionBlock production = block(machines, options.Building, 1);
-        if(!solve(production, solveLimit)) {
-            ProductionBlock? better = null;
-            Stopwatch clock = Stopwatch.StartNew();
-            string failure = production.Plan.Failure ?? "";
-            if(buildingFailures.Contains(failure) && options.Building == null) {
-                foreach(BuildingChoice b in production.Plan.Buildings.Where(b => b.Buildable && b.Name != production.Plan.Building)) {
-                    ProductionBlock other = block(machines, b.Name, 1);
-                    if(better == null && clock.Elapsed < searchLimit && solve(other, searchLimit)) better = other;
-                }
-            }
-            // Fehlt an der Maschine Platz fuer Inserter oder ist schon eine einzige zu schnell fuer den Belt,
-            // hilft nur, sie langsamer laufen zu lassen.
-            bool crowded = failure == "inserter_limit"
-                || better == null && failure == "belt_limit" && !solve(block(1, production.Plan.Building, 1), searchLimit);
-            ProductionBlock? slower(int n) {
-                for(double load = 0.8; load > 0.15 && clock.Elapsed < searchLimit; load *= 0.8) {
-                    ProductionBlock b = block(n, production.Plan.Building, load);
-                    if(solve(b, searchLimit - clock.Elapsed)) return b;
-                }
-                return null;
-            }
-            if(crowded) better ??= slower(machines);
-            if(better == null && (crowded || sizeFailures.Contains(failure))) {
-                bool fits(int n) => clock.Elapsed < searchLimit
-                    && (crowded ? slower(n) != null : solve(block(n, production.Plan.Building, 1), searchLimit - clock.Elapsed));
-                int low = 0, high = machines;
-                while(high - low > 1) {
-                    int middle = (low + high) / 2;
-                    if(fits(middle)) low = middle;
-                    else high = middle;
-                }
-                // Mehr Maschinen teilen sich manchmal guenstiger auf Reihen auf als etwas weniger.
-                for(int n = Math.Min(machines - 1, low + 8); n > low + 1; n--) {
-                    if(fits(n)) low = n;
-                }
-                production.Plan.Fits = low > 0 ? low : null;
-            }
-            production = better ?? production;
+        bool dense(ProductionBlock b, bool most, TimeSpan limit) {
+            stationsFor(b.Plan);
+            return b.SolveDense(prepare, wide, high, most, limit, cancel);
         }
+        BlockSearch search = new BlockSearch(block, classic, dense, wide * high == 1, options.Building);
+        ProductionBlock production = options.Most ? search.Most(maxMachines) : search.Exactly(Math.Min(options.Machines, maxMachines));
         stationsFor(production.Plan);
         plan.Production = production.Plan;
         plan.Stations.Clear();
@@ -258,19 +223,26 @@ public sealed partial class StationBlockPlanner {
         .Where(g => g.Stations.Contains(s.Station) && g.Carries(s.Item, s.Type))
         .OrderByDescending(g => g.Trains).FirstOrDefault();
 
-    private BlockTrain trainFor(BlockStation s) {
+    private BlockTrain trainFor(BlockStation s, LocomotiveFuel wanted) {
         string wagon = s.Type == "fluid" ? "fluid-wagon" : "cargo-wagon";
         TrainGroup? group = groupFor(s);
         if(group != null) {
-            return new BlockTrain(group.Name, group.Records, group.Interrupts,
-                group.Cars.Count > 0 ? group.Cars[0] : "locomotive",
-                group.Cars.Count > 1 ? group.Cars[1] : wagon,
-                group.Fuel ?? groups.CommonFuel);
+            string locomotive = group.Cars.Count > 0 ? group.Cars[0] : "locomotive";
+            (string? usual, IReadOnlyList<int> amounts) = fuelFor(locomotive, group.Fuel ?? groups.CommonFuel, wanted);
+            return new BlockTrain(group.Name, group.Records, group.Interrupts, locomotive, group.Cars.Count > 1 ? group.Cars[1] : wagon, usual, amounts);
         }
         // Neue Ware: der uebliche Fahrplan, laden bis voll und abladen bis leer.
         string name = s.Station.Replace(suffix(s.Role), "", StringComparison.Ordinal);
+        (string? fuel, IReadOnlyList<int> stacks) = fuelFor("locomotive", groups.CommonFuel, wanted);
         return new BlockTrain(name, BlockTrain.Shuttle(name + deliverSuffix, name + requestSuffix),
-            groups.CommonInterrupts, "locomotive", wagon, groups.CommonFuel);
+            groups.CommonInterrupts, "locomotive", wagon, fuel, stacks);
+    }
+
+    /// <summary>Der eingestellte Brennstoff, oder der bisherige, wenn diese Lok ihn nicht verbrennt.</summary>
+    private (string? Fuel, IReadOnlyList<int> Stacks) fuelFor(string locomotive, string? usual, LocomotiveFuel wanted) {
+        string? fuel = wanted.Item != null && catalog?.Burns(locomotive, wanted.Item) != false ? wanted.Item : usual;
+        if(fuel == null) return (null, Array.Empty<int>());
+        return (fuel, catalog?.FuelStacks(locomotive, fuel, wanted.Count) ?? new List<int> { Math.Min(wanted.Count, LocomotiveFuel.Standard) });
     }
 
     private static string suffix(string role) => role == BlockStation.Deliver ? deliverSuffix : requestSuffix;

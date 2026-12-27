@@ -10,10 +10,25 @@ public sealed class StationBlockOptions {
     public IReadOnlyDictionary<string, string> Names { get; init; } = new Dictionary<string, string>();
     /// <summary>So viele Maschinen samt Belts und Rohren mit einplanen; 0 = nur die Stationen.</summary>
     public int Machines { get; init; }
+    /// <summary>So viele Maschinen einplanen, wie hineinpassen; <see cref="Machines"/> gilt dann nicht.</summary>
+    public bool Most { get; init; }
+    /// <summary>Groesse des Blocks in Zellen. Gleise zwischen den Zellen gibt es dann keine.</summary>
+    public int CellsWide { get; init; } = 1;
+    public int CellsHigh { get; init; } = 1;
     /// <summary>Gebaeude fuer das Rezept, null = Vorauswahl.</summary>
     public string? Building { get; init; }
     /// <summary>Ware -&gt; <see cref="ByproductModes"/>.</summary>
     public IReadOnlyDictionary<string, string> Byproducts { get; init; } = new Dictionary<string, string>();
+    /// <summary>Zutat -&gt; <see cref="IngredientSources"/>; ohne Angabe entscheidet <see cref="Include"/>.</summary>
+    public IReadOnlyDictionary<string, string> Sources { get; init; } = new Dictionary<string, string>();
+    /// <summary>Gilt fuer alle Blueprints, deshalb kommt es nicht aus der Anfrage, sondern aus den Einstellungen.</summary>
+    public LocomotiveFuel Fuel { get; set; } = new LocomotiveFuel(null, LocomotiveFuel.Standard);
+}
+
+/// <summary>Womit eine neue Lok losfaehrt.</summary>
+/// <param name="Item">Null = womit die Loks dieser Ware schon fahren.</param>
+public sealed record LocomotiveFuel(string? Item, int Count) {
+    public const int Standard = 50;
 }
 
 /// <summary>Ein Stationsname, der fuer die Ware in Frage kommt, und wie viele Zuege ihn anfahren.</summary>

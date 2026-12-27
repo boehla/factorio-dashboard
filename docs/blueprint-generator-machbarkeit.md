@@ -263,7 +263,7 @@ Stationen und **einer** korrekt gesetzten Maschine samt Rezept, den Rest baut de
 
 ---
 
-## 5. Stufe 3 (nur notiert): mehrere Zellen
+## 5. Stufe 3 (umgesetzt, siehe Abschnitt 10): mehrere Zellen
 
 - Kicalk belegt mit 72 Plantagen 92 × 155 Tiles, also mehr als eine Zelle. Die obere Zelle hat keine Station.
 - Das Quergleis zwischen den beiden Zellen fehlt. Im geprüften Kernfeld ist das an 8 von 50 Zellgrenzen so.
@@ -374,11 +374,11 @@ den Zug.
 
 **Grenzen**
 
-- Eine Zelle, ein Rezept, höchstens 10 Stationen, gelbe Belts.
+- Eine Zelle (mehr mit Stufe 3), ein Rezept, höchstens 10 Stationen, gelbe Belts.
 - Höchstens vier Belts je Reihe. Zu viele feste Waren sind der häufigste Grund für „geht nicht“
   (Science-Packs, `advanced-circuit`, `mechanical-parts-01`).
-- Eine feste Zutat, die im Block selbst entsteht, geht nicht. Für ein Fluid endet stattdessen ein offenes Rohr am
-  Blockrand.
+- Eine feste Zutat, die im Block selbst entsteht, geht erst mit Stufe 3. Für ein Fluid endet sonst ein offenes Rohr
+  am Blockrand.
 - Keine Gebäude mit Wärmeanschluss oder besonderen Rohren.
 - Mehr Fluid, als die Pumpe einer Station schafft (12.000/s), lehnt der Planer ab.
 
@@ -406,3 +406,47 @@ Pflanzengebäude, Module, die ein bestimmtes Rezept nicht annimmt, und zu wenige
 - Produkte, die seltener als einmal je Testlauf fallen (`plutonium-shuffle-1`, `cottongut-mk02`): Die Maschinen laufen,
   der Inserter für das seltene Produkt hatte im Test aber nichts zu tun.
 - Dichter Zugverkehr über längere Zeit. Mit echten Zügen liefen nur die drei Blöcke oben.
+
+---
+
+## 10. Umsetzung von Stufe 3
+
+Im Blueprint-Fenster gibt es zusätzlich „so viele wie möglich“ und die Blockgröße (1×1, 1×2, 2×1, 2×2 Zellen). Bei
+mehreren Zellen müssen die Gleise zwischen ihnen vorher weg. Die Stationen liegen in der Zelle links unten.
+
+**Dichte Anordnung**
+
+- Reihen Rücken an Rücken, jede zweite gespiegelt. Zwei Reihen teilen sich den Gang dazwischen samt Belts und Rohren.
+- Gleiche Gänge werden nur einmal gerechnet, deshalb dauert auch ein Block mit einigen Hundert Maschinen nur Sekunden.
+- Eine senkrechte Sammelstraße verbindet die Gänge mit den Stationen. Rechts und links davon stehen Reihen.
+- Die Suche läuft für mehrere Maschinenzahlen zugleich. Kleine Ziele bringen schnell ein Ergebnis, von dort tastet sie
+  sich nach oben. Obergrenze: 10 s für eine Zelle, 25 s für mehrere, 40 s mit eigenen Anlagen.
+- Reicht die einfache Anordnung aus Stufe 2 für die gewünschte Zahl, bleibt es bei ihr: Sie lässt sich leichter
+  verlängern.
+
+**Zutaten aus dem Block**
+
+Je Zutat: Zug, im Block herstellen oder (Fluid) offenes Rohr. „Im Block“ gibt es, wenn höchstens vier Schritte ohne
+weitere Zutaten von außen auskommen und alles erforscht ist:
+
+- Wasser, Druckwasser, Druckluft und Vakuum aus Pumpen,
+- Ketten wie Schlamm aus Erde und Wasser,
+- Zutaten aus dem Produkt selbst, etwa Setzlinge aus Schwamm.
+
+Bei so einer Rückkopplung fährt der Belt mit der knappen Zutat als eine Schlange durch alle Gänge. Mit Splittern bekam
+im Test ein Teil der Maschinen nie etwas ab. Zum Anfahren liegt in den Maschinen der Rückkopplung eine Bestellung
+über ein paar Stück vom Produkt, die Bauroboter bringen sie wie Module.
+
+**Dazu**
+
+- Lampen neben den Masten, ganz am Ende des Blueprints, und nur wo Platz ist.
+- Treibstoff und Menge je Lok sind einmal für alle Blueprints einstellbar. Ohne Angabe gilt, womit die Züge schon fahren.
+
+**Ergebnis**, je so viele Maschinen wie möglich:
+
+| Rezept | 1×1 | 1×2 | 2×1 | 2×2 |
+|---|---|---|---|---|
+| `seaweed-1`, Wasser aus eigenen Pumpen | 42 | 106 | 109 | 252 |
+| `sea-sponge-1`, Setzlinge und Schlamm aus dem Block | 36 | 94 | 103 | 273 |
+
+Zum Vergleich: Der Schwamm-Block im Save hat 72 Kulturen auf 1×2 Zellen.

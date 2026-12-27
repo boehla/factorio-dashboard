@@ -47,11 +47,26 @@ public sealed class ProductionCatalog {
     public required IReadOnlyDictionary<string, RecipeProto> Recipes { get; init; }
     /// <summary>Ob sich ein Item mit der bisherigen Forschung herstellen laesst.</summary>
     public required Func<string, bool> CanBuild { get; init; }
+    /// <summary>Ob dieses Rezept schon erforscht ist.</summary>
+    public Func<string, bool> Unlocked { get; init; } = _ => true;
     /// <summary>Wie viele Haltestellen eine Ware liefern; entscheidet zwischen gleichwertigen Brennstoffen.</summary>
     public Func<string, int> Suppliers { get; init; } = _ => 0;
 
     /// <summary>False bei einem Export vor Mod 0.6.0: Ohne Gebaeudegroessen laesst sich nichts zeichnen.</summary>
     public bool Ready => Logistics.Count > 0;
+
+    /// <summary>Ob diese Lok das Item verbrennt; ohne Angabe im Export wird es ihr zugetraut.</summary>
+    public bool Burns(string locomotive, string item) =>
+        !Logistics.TryGetValue(locomotive, out LogisticProto? l) || Items.GetValueOrDefault(item)?.FuelCategories.Any(l.Energy.FuelCategories.Contains) == true;
+
+    /// <summary>Verteilt den Brennstoff auf die Faecher der Lok; was nicht hineinpasst, faellt weg.</summary>
+    public List<int> FuelStacks(string locomotive, string item, int count) {
+        int stack = Items.GetValueOrDefault(item) is { StackSize: > 0 } known ? known.StackSize : LocomotiveFuel.Standard;
+        int slots = Logistics.GetValueOrDefault(locomotive) is { Slots: > 0 } l ? l.Slots : 1;
+        List<int> stacks = new List<int>();
+        for(int rest = count; rest > 0 && stacks.Count < slots; rest -= stack) stacks.Add(Math.Min(rest, stack));
+        return stacks;
+    }
 
     /// <summary>Was eine Pumpe schafft, Einheiten/s.</summary>
     internal double PumpPerSecond => Logistics.GetValueOrDefault("pump") is { FluidPerSecond: > 0 } pump ? pump.FluidPerSecond : 1200;
@@ -69,6 +84,14 @@ public sealed class ProductionCatalog {
             list.Add(choice(c, recipe));
         }
         return list.OrderByDescending(b => b.Buildable).ThenBy(b => b.CraftsPerMin).ThenBy(b => b.Name, StringComparer.Ordinal).ToList();
+    }
+
+    private ILookup<string, RecipeProto>? producers;
+
+    /// <summary>Alle Rezepte, bei denen die Ware herauskommt.</summary>
+    internal IEnumerable<RecipeProto> RecipesFor(string ware) {
+        producers ??= Recipes.Values.SelectMany(r => r.Products.Select(p => (p.Name, Recipe: r))).Distinct().ToLookup(p => p.Name, p => p.Recipe, StringComparer.Ordinal);
+        return producers[ware];
     }
 
     private Dictionary<(string Ware, string Category), RecipeProto>? voids;
@@ -183,6 +206,18 @@ public sealed class ProductionCatalog {
             ["id"] = new JsonObject { ["name"] = building.Module },
             ["items"] = new JsonObject { ["in_inventory"] = slots }
         });
+        return extra;
+    }
+
+    /// <summary>Dazu eine Bestellung fuer den ersten Zutatenplatz.</summary>
+    internal static JsonObject WithStock(JsonObject? machine, string item, int count) {
+        JsonObject extra = machine?.DeepClone().AsObject() ?? new JsonObject();
+        JsonArray orders = extra["items"]?.AsArray() ?? new JsonArray();
+        orders.Add(new JsonObject {
+            ["id"] = new JsonObject { ["name"] = item },
+            ["items"] = new JsonObject { ["in_inventory"] = new JsonArray(new JsonObject { ["inventory"] = 2, ["stack"] = 0, ["count"] = count }) }
+        });
+        extra["items"] = orders;
         return extra;
     }
 }

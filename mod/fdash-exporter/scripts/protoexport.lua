@@ -385,6 +385,11 @@ local LOGISTICS = {
   ["logistic-container"] = function(r, proto)
     r.slots = call(proto, "get_inventory_size", defines.inventory.chest)
     r.mode = get(proto, "logistic_mode")
+  end,
+  -- fc Brennstoffkategorien, slots Brennstoffplaetze
+  ["locomotive"] = function(r, proto)
+    r.slots = get(get(proto, "burner_prototype"), "fuel_inventory_size")
+    energy_into(r, proto)
   end
 }
 

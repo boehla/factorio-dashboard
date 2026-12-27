@@ -252,6 +252,16 @@ app.MapPost("/api/supply-chain/blueprint/send", async (HttpRequest req, SupplyCh
     }
 });
 
+app.MapGet("/api/supply-chain/locomotive-fuel", async (string? surface, SupplyChainService sc) =>
+    Results.Json(await sc.GetLocomotiveFuelOptionsAsync(surface ?? "nauvis")));
+
+app.MapPut("/api/supply-chain/locomotive-fuel", async (HttpRequest req, SupplyChainService sc) => {
+    LocomotiveFuel? body = await req.ReadFromJsonAsync<LocomotiveFuel>();
+    if(body == null || body.Count < 0 || body.Count > 10000) return Results.BadRequest("count between 0 and 10000 required");
+    await sc.SetLocomotiveFuelAsync(body with { Item = string.IsNullOrWhiteSpace(body.Item) ? null : body.Item });
+    return Results.Ok();
+});
+
 app.MapPut("/api/supply-chain/flags", async (HttpRequest req, SupplyChainService sc) => {
     SetFlagRequest? body = await req.ReadFromJsonAsync<SetFlagRequest>();
     if(body == null || string.IsNullOrWhiteSpace(body.Item) || !SupplyChainService.IsKnownFlag(body.Flag)) {
@@ -287,8 +297,15 @@ internal sealed record BlueprintRequest {
     public Dictionary<string, string>? Names { get; init; }
     /// <summary>0 oder ohne Angabe = nur Stationen.</summary>
     public int Machines { get; init; }
+    /// <summary>So viele Maschinen, wie hineinpassen; <see cref="Machines"/> gilt dann nicht.</summary>
+    public bool Most { get; init; }
+    /// <summary>Groesse des Blocks in Zellen.</summary>
+    public int CellsWide { get; init; } = 1;
+    public int CellsHigh { get; init; } = 1;
     public string? Building { get; init; }
     public Dictionary<string, string>? Byproducts { get; init; }
+    /// <summary>Zutat -&gt; station | make | open.</summary>
+    public Dictionary<string, string>? Sources { get; init; }
     /// <summary>Nur beim Senden: hand | library.</summary>
     public string? Target { get; init; }
     public string? Player { get; init; }
@@ -299,8 +316,12 @@ internal sealed record BlueprintRequest {
         Include = Include ?? new Dictionary<string, bool>(),
         Names = Names ?? new Dictionary<string, string>(),
         Machines = Math.Max(0, Machines),
+        Most = Most,
+        CellsWide = CellsWide,
+        CellsHigh = CellsHigh,
         Building = Building,
-        Byproducts = Byproducts ?? new Dictionary<string, string>()
+        Byproducts = Byproducts ?? new Dictionary<string, string>(),
+        Sources = Sources ?? new Dictionary<string, string>()
     };
 }
 

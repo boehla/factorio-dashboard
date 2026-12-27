@@ -6,7 +6,8 @@ namespace Fdash.Analysis.Blueprints.Layout;
 /// <summary>Rohranschluss eines Gebaeudes: das Tile davor (relativ zur linken oberen Ecke) und die Richtung nach aussen.</summary>
 /// <param name="Fluid">Null, wenn das Rezept diesen Anschluss nicht benutzt.</param>
 /// <param name="Group">Anschluesse mit derselben Nummer haengen im Gebaeude zusammen, einer genuegt.</param>
-internal sealed record MachinePort(string? Fluid, bool Output, int X, int Y, int Dir, int Group);
+/// <param name="Through">Laesst das Fluid in beide Richtungen durch, also auch weiter in eine Maschine, die direkt daneben steht.</param>
+internal sealed record MachinePort(string? Fluid, bool Output, int X, int Y, int Dir, int Group, bool Through);
 
 /// <summary>Ein Gebaeude in einer bestimmten Lage.</summary>
 /// <param name="Direction">0 bis 3, siehe <see cref="Layout.Dir"/>.</param>
@@ -29,7 +30,7 @@ internal sealed record MachineView(int Width, int Height, int Direction, bool Mi
                 void add(IEnumerable<FluidPort> list, string? fluid, bool output) {
                     foreach(FluidPort p in list) {
                         if(fluid != null && p.Categories.Count > 0 && !p.Categories.Contains("default")) fits = false;
-                        ports.Add(new MachinePort(fluid, output, (int)Math.Floor(p.X + width / 2.0), (int)Math.Floor(p.Y + height / 2.0), p.Direction / 4, group));
+                        ports.Add(new MachinePort(fluid, output, (int)Math.Floor(p.X + width / 2.0), (int)Math.Floor(p.Y + height / 2.0), p.Direction / 4, group, p.Flow == FluidBoxProto.Both));
                     }
                     group++;
                 }
@@ -61,6 +62,10 @@ internal sealed class LayoutWare {
     /// bleibt das Rohr offen, weil es vor Ort entsteht.
     /// </summary>
     public bool Station { get; init; } = true;
+    /// <summary>Eine <see cref="Plant"/> im Block stellt die Zutat her.</summary>
+    public bool Made { get; init; }
+    /// <summary>Entsteht aus dem Produkt, ist also anfangs knapp und muss sich erst vermehren.</summary>
+    public bool Scarce { get; init; }
     /// <summary>
     /// Anlagen, die das Nebenprodukt vernichten, die kleinste zuerst. Mit Station bekommen sie nur, was der Zug
     /// nicht mehr abnimmt.
@@ -68,6 +73,11 @@ internal sealed class LayoutWare {
     public IReadOnlyList<DrainModule> Drains { get; init; } = new List<DrainModule>();
     public bool Fluid => Type == "fluid";
     public string Key => (Output ? "deliver:" : "request:") + Name;
+
+    /// <summary>Dieselbe Ware, an deren Rohr diese Anlage haengt.</summary>
+    public LayoutWare With(DrainModule module) => new LayoutWare {
+        Name = Name, Type = Type, Output = Output, PerMachine = PerMachine, Station = Station, Made = Made, Scarce = Scarce, Drains = new List<DrainModule> { module }
+    };
 }
 
 /// <summary>
@@ -117,6 +127,24 @@ internal sealed class LayoutRequest {
     public LayoutParts Parts { get; init; } = new LayoutParts();
     /// <summary>Weitere Felder der Maschine im Blueprint, z. B. Module.</summary>
     public JsonObject? MachineExtra { get; init; }
+
+    public LayoutRequest With(List<LayoutWare> wares) => new LayoutRequest {
+        Building = Building, Recipe = Recipe, Machines = Machines, Views = Views, Wares = wares, Parts = Parts, MachineExtra = MachineExtra
+    };
+}
+
+/// <summary>Auftrag fuer den <see cref="DenseLayouter"/>: ein Rezept in einem Block aus einer oder mehreren Zellen.</summary>
+internal sealed class DenseRequest {
+    /// <summary><see cref="LayoutRequest.Machines"/> gilt hier nicht.</summary>
+    public required LayoutRequest Main { get; init; }
+    /// <summary>Anlagen, die dem Hauptrezept auf so vielen Maschinen vor Ort zuarbeiten.</summary>
+    public Func<int, List<PlantOrder>>? Plants { get; init; }
+    /// <summary>Gewuenschte Maschinen, null = so viele wie moeglich.</summary>
+    public int? Machines { get; init; }
+    /// <summary>Mehr versorgen die Pumpen der Fluid-Stationen nicht.</summary>
+    public int AtMost { get; init; } = int.MaxValue;
+    public int CellsWide { get; init; } = 1;
+    public int CellsHigh { get; init; } = 1;
 }
 
 /// <summary>Eine Haltestelle; braucht eine Ware mehr als eine, zaehlt <paramref name="Index"/> sie durch.</summary>
@@ -142,8 +170,12 @@ internal sealed record LayoutEntity(string Name, double X, double Y, int Directi
 internal sealed class LayoutResult {
     public List<LayoutEntity> Entities { get; } = new List<LayoutEntity>();
     public List<LayoutWire> Wires { get; } = new List<LayoutWire>();
+    /// <summary>Stehen im Blueprint ganz hinten, damit sie erst nach allem anderen gebaut werden.</summary>
+    public List<Tile> Lamps { get; } = new List<Tile>();
     /// <summary>Reihen mal Maschinen je Reihe, fuer die Anzeige.</summary>
     public int Rows { get; init; }
+    /// <summary>Maschinen des Hauptrezepts.</summary>
+    public int Machines { get; init; }
     public string Variant { get; init; } = "";
     /// <summary>Haltestellen von oben nach unten, wie sie <see cref="BlockLayouter"/> angeschlossen hat.</summary>
     public IReadOnlyList<Stop> Stops { get; init; } = new List<Stop>();

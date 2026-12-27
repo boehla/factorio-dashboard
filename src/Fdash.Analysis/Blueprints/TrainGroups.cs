@@ -41,6 +41,8 @@ public sealed class TrainGroupIndex {
     /// <summary>Interrupts und Treibstoff der meisten Zuege — die Vorlage fuer eine neue Gruppe.</summary>
     public JsonArray CommonInterrupts { get; } = new JsonArray();
     public string? CommonFuel { get; }
+    /// <summary>Brennstoff -&gt; Zuege, die damit fahren.</summary>
+    public IReadOnlyDictionary<string, int> FuelUse { get; } = new Dictionary<string, int>();
 
     public TrainGroupIndex(JsonElement payload) {
         Known = Json.Sub(payload, "groups").ValueKind == JsonValueKind.Object;
@@ -69,6 +71,7 @@ public sealed class TrainGroupIndex {
 
         int common = setUse.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).Select(kv => kv.Key).FirstOrDefault();
         if(common >= 1 && common <= sets.Count) CommonInterrupts = sets[common - 1];
+        FuelUse = fuelUse;
         CommonFuel = fuelUse.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => kv.Key).FirstOrDefault();
     }

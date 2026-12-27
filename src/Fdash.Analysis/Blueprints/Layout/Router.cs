@@ -54,6 +54,12 @@ internal sealed class Net {
     public required NetKind Kind { get; init; }
     /// <summary>Nur Belts: Betreten des ersten freien Tiles.</summary>
     public List<Crossing> Sources { get; } = new List<Crossing>();
+    /// <summary>
+    /// Nur <see cref="NetKind.BeltMerge"/>: Was jede Quelle auf der linken und rechten Spur mitbringt. Ist es
+    /// angegeben, faehrt kein Belt dort auf, wo er eine Spur ueber <see cref="LaneLimit"/> belasten wuerde.
+    /// </summary>
+    public List<(double Left, double Right)> Loads { get; } = new List<(double, double)>();
+    public double LaneLimit { get; init; } = double.MaxValue;
     /// <summary>Nur Belts.</summary>
     public List<BeltGoal> Goals { get; } = new List<BeltGoal>();
     /// <summary>
@@ -81,30 +87,32 @@ internal sealed class Net {
 /// verbinden sich von selbst.
 /// </summary>
 internal sealed class Router {
-    public const int Size = 128;
-    private const int area = Size * Size;
     private const int surface = 0, beltTunnelH = 1, beltTunnelV = 2, pipeTunnelH = 3, pipeTunnelV = 4, edgeH = 5, edgeV = 6;
     private const int foreign = -1;
 
-    private readonly bool[] solid = new bool[area];
-    private readonly float[] extra = new float[area];
-    private readonly int[] edgeOwner = new int[2 * area];
-    private readonly int[] use = new int[7 * area];
-    private readonly float[] history = new float[7 * area];
+    private readonly int area;
+    private readonly bool[] solid;
+    private readonly float[] extra;
+    private readonly int[] edgeOwner;
+    private readonly int[] use;
+    private readonly float[] history;
     private readonly int beltReach;
     private readonly int pipeReach;
     private float pressure = 1;
     private bool crossedItself;
 
+    public int Width { get; }
+    public int Height { get; }
+
     /// <summary>Woran <see cref="Route"/> gescheitert ist: Name des Netzes, das kein Durchkommen hatte, sonst "crowded".</summary>
     public string? Stuck { get; private set; }
 
     // Suchzustand: Tile mal Bewegungsrichtung. Der Stempel spart das Leeren der Felder.
-    private readonly float[] best = new float[4 * area];
-    private readonly int[] seen = new int[4 * area];
-    private readonly int[] from = new int[4 * area];
-    private readonly short[] move = new short[4 * area];
-    private readonly bool[] done = new bool[4 * area];
+    private readonly float[] best;
+    private readonly int[] seen;
+    private readonly int[] from;
+    private readonly short[] move;
+    private readonly bool[] done;
     private int stamp;
     // Rechteck um alle Ziele; der Abstand dorthin ist die Schaetzung fuer den Restweg.
     private int goalLeft, goalTop, goalRight, goalBottom;
@@ -113,13 +121,26 @@ internal sealed class Router {
 
     /// <param name="beltReach">Groesster Abstand zwischen Ein- und Ausgang eines Belt-Tunnels.</param>
     /// <param name="pipeReach">Dasselbe fuer Rohre.</param>
-    public Router(int beltReach, int pipeReach) {
+    public Router(int beltReach, int pipeReach, int width, int height) {
         this.beltReach = beltReach;
         this.pipeReach = pipeReach;
+        Width = width;
+        Height = height;
+        area = width * height;
+        solid = new bool[area];
+        extra = new float[area];
+        edgeOwner = new int[2 * area];
+        use = new int[7 * area];
+        history = new float[7 * area];
+        best = new float[4 * area];
+        seen = new int[4 * area];
+        from = new int[4 * area];
+        move = new short[4 * area];
+        done = new bool[4 * area];
     }
 
-    public static bool Inside(Tile t) => t.X >= 0 && t.Y >= 0 && t.X < Size && t.Y < Size;
-    private static int index(Tile t) => t.Y * Size + t.X;
+    public bool Inside(Tile t) => t.X >= 0 && t.Y >= 0 && t.X < Width && t.Y < Height;
+    private int index(Tile t) => t.Y * Width + t.X;
 
     public void Block(Tile t) {
         if(Inside(t)) solid[index(t)] = true;
@@ -153,7 +174,7 @@ internal sealed class Router {
     public void ForbidEdge(Tile outside, int outward) => OwnEdge(outside, outward, foreign);
 
     // Kante zwischen t und t+d; jede Kante hat genau eine Nummer.
-    private static int edge(Tile t, int d) {
+    private int edge(Tile t, int d) {
         Tile a = d == Dir.West || d == Dir.North ? t.Step(d) : t;
         if(!Inside(a)) return -1;
         return (Dir.Horizontal(d) ? edgeH : edgeV) * area + index(a);
@@ -266,7 +287,12 @@ internal sealed class Router {
         Dictionary<Tile, Piece> tree = new Dictionary<Tile, Piece>();
         // Die vom Ziel fernste Quelle zuerst, die anderen treffen unterwegs auf ihren Belt.
         BeltGoal goal = net.Goals[0];
-        foreach(Crossing source in net.Sources.OrderByDescending(s => Math.Abs(s.At.X - goal.At.X) + Math.Abs(s.At.Y - goal.At.Y))) {
+        List<(Crossing Start, double[] Lanes)> merged = new List<(Crossing, double[])>();
+        foreach((Crossing source, int number) in net.Sources.Select((s, i) => (s, i))
+            .OrderByDescending(s => Math.Abs(s.s.At.X - goal.At.X) + Math.Abs(s.s.At.Y - goal.At.Y))) {
+            double[] lanes = net.Loads.Count == 0 ? Array.Empty<double>() : new[] { net.Loads[number].Left, net.Loads[number].Right };
+            Dictionary<Tile, double[]> loads = new Dictionary<Tile, double[]>(), room = new Dictionary<Tile, double[]>();
+            if(lanes.Length > 0) drive(merged, tree, net.LaneLimit, loads);
             begin(tree.Count > 0 ? tree.Keys : new[] { goal.At }, 1);
             push(state(source), 0, -1, 0);
             HashSet<int> goals = new HashSet<int>();
@@ -277,6 +303,7 @@ internal sealed class Router {
                 if(p.Kind != PieceKind.Belt) continue;
                 for(int d = 0; d < 4; d++) {
                     if(d == Dir.Opposite(p.Dir) || (p.Entering & (1 << d)) != 0) continue;
+                    if(lanes.Length > 0 && !bears(p, d, lanes)) continue;
                     goals.Add(state(new Crossing(p.At, d)));
                 }
             }
@@ -284,9 +311,59 @@ internal sealed class Router {
             if(end < 0) return false;
             if(tree.TryGetValue(tileOf(end), out Piece? joined)) joined.Entering |= 1 << (end & 3);
             if(trace(net, end, tree, belts: true) == -2) return false;
+            merged.Add((source, lanes));
+
+            bool bears(Piece p, int d, double[] extra) {
+                // Auf gerader Strecke landet alles auf der naeheren Spur; dort muss bis zur Station Platz sein.
+                if(p.Entering == 1 << p.Dir) return roomAt(p.At)[d == Dir.Right(p.Dir) ? 0 : 1] >= extra.Sum() - 1e-6;
+                // In einer Kurve aendert sich auch, wie der bisherige Belt auffaehrt.
+                p.Entering |= 1 << d;
+                bool fine = drive(merged.Append((new Crossing(p.At, d), extra)), tree, net.LaneLimit, new Dictionary<Tile, double[]>());
+                p.Entering &= ~(1 << d);
+                return fine;
+            }
+            double[] roomAt(Tile t) {
+                if(room.TryGetValue(t, out double[]? known)) return known;
+                Piece p = tree[t];
+                double[] own = loads.TryGetValue(t, out double[]? l) ? new[] { net.LaneLimit - l[0], net.LaneLimit - l[1] } : new[] { net.LaneLimit, net.LaneLimit };
+                if(following(p, tree) is Piece next) {
+                    double[] after = roomAt(next.At);
+                    int side = sideLoad(next, p.Dir);
+                    for(int s = 0; s < 2; s++) own[s] = Math.Min(own[s], after[side < 0 ? s : side]);
+                }
+                return room[t] = own;
+            }
         }
         net.Pieces.AddRange(tree.Values.Distinct());
         return true;
+    }
+
+    /// <summary>Laesst die Quellen durch den Baum laufen und zaehlt die Last je Spur; false, wenn eine zu voll wird.</summary>
+    private static bool drive(IEnumerable<(Crossing Start, double[] Lanes)> sources, Dictionary<Tile, Piece> tree, double limit, Dictionary<Tile, double[]> loads) {
+        foreach((Crossing start, double[] lanes) in sources) {
+            double[] now = { lanes[0], lanes[1] };
+            int dir = start.Dir;
+            for(Piece? p = tree.GetValueOrDefault(start.At); p != null; dir = p.Dir, p = following(p, tree)) {
+                int side = sideLoad(p, dir);
+                if(side >= 0) (now[side], now[1 - side]) = (now[0] + now[1], 0);
+                if(!loads.TryGetValue(p.At, out double[]? sum)) loads[p.At] = sum = new double[2];
+                for(int s = 0; s < 2; s++) if((sum[s] += now[s]) > limit + 1e-6) return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Spur, auf der ein Belt beim seitlichen Auffahren landet: 0 links, 1 rechts, -1 geradeaus oder Kurve.</summary>
+    private static int sideLoad(Piece p, int dir) =>
+        p.Kind != PieceKind.Belt || dir == p.Dir || p.Entering == 1 << dir ? -1 : dir == Dir.Right(p.Dir) ? 0 : 1;
+
+    private static Piece? following(Piece p, Dictionary<Tile, Piece> tree) {
+        Tile t = p.At.Step(p.Dir);
+        if(p.Kind != PieceKind.BeltDown) return tree.GetValueOrDefault(t);
+        for(int i = 0; i < 16; i++, t = t.Step(p.Dir)) {
+            if(tree.TryGetValue(t, out Piece? up) && up.Kind == PieceKind.BeltUp && up.Dir == p.Dir) return up;
+        }
+        return null;
     }
 
     private int searchBelt(Net net, Func<int, bool> isGoal, Dictionary<Tile, Piece> tree) {
@@ -414,14 +491,14 @@ internal sealed class Router {
 
     // --------------------------------------------------------------- Suche
 
-    private static int state(Crossing c) => index(c.At) * 4 + c.Dir;
-    private static Tile tileOf(int s) => new Tile((s >> 2) % Size, (s >> 2) / Size);
+    private int state(Crossing c) => index(c.At) * 4 + c.Dir;
+    private Tile tileOf(int s) => new Tile((s >> 2) % Width, (s >> 2) / Width);
 
     private void begin(IEnumerable<Tile> goals, float costPerTile) {
         stamp++;
         open.Clear();
         perTile = costPerTile;
-        (goalLeft, goalTop, goalRight, goalBottom) = (Size, Size, 0, 0);
+        (goalLeft, goalTop, goalRight, goalBottom) = (Width, Height, 0, 0);
         foreach(Tile t in goals) {
             goalLeft = Math.Min(goalLeft, t.X);
             goalTop = Math.Min(goalTop, t.Y);
@@ -431,7 +508,7 @@ internal sealed class Router {
     }
 
     private float remaining(int s) {
-        int x = (s >> 2) % Size, y = (s >> 2) / Size;
+        int x = (s >> 2) % Width, y = (s >> 2) / Width;
         int dx = x < goalLeft ? goalLeft - x : x > goalRight ? x - goalRight : 0;
         int dy = y < goalTop ? goalTop - y : y > goalBottom ? y - goalBottom : 0;
         // Das Ziel selbst darf schon ein Tile weiter liegen als das Rechteck.
@@ -490,7 +567,7 @@ internal sealed class Router {
         return -2;
     }
 
-    private static void addEdge(Net net, Tile t, int d) {
+    private void addEdge(Net net, Tile t, int d) {
         int e = edge(t, d);
         if(e >= 0) net.Used.Add(e);
     }

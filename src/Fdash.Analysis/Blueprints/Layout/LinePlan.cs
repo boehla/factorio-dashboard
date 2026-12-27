@@ -8,6 +8,11 @@ internal sealed class BeltLine {
     public required int Side { get; init; }
     /// <summary>Zweiter Belt von der Maschine aus, nur mit langen Inserter erreichbar.</summary>
     public required bool Far { get; init; }
+    /// <summary>
+    /// Der Belt faehrt als eine einzige Schlange nacheinander durch alle Gaenge, statt sich zu verzweigen. So kommt
+    /// auch eine Ware ueberall an, von der es anfangs fast nichts gibt.
+    /// </summary>
+    public bool Snake => !Output && Wares.Any(w => w.Scarce);
     public double PerMachine => Wares.Sum(w => w.PerMachine);
     public string Name => string.Join("+", Wares.Select(w => w.Name));
 
@@ -46,6 +51,32 @@ internal sealed class LinePlan {
                     LinePlan? plan = assign(groups, outputs, outputSide, spread);
                     if(plan != null) plans.Add(plan);
                 }
+            }
+            if(lines == 0) break;
+        }
+        return plans;
+    }
+
+    /// <summary>
+    /// Aufteilungen fuer Gaenge, die sich zwei Reihen teilen: jede Verteilung der Belts auf die beiden Seiten, auch
+    /// alle auf einer, damit die andere den Rohren bleibt.
+    /// </summary>
+    public static List<LinePlan> Shared(LayoutRequest request) {
+        List<LayoutWare> solids = request.Wares.Where(w => !w.Fluid).ToList();
+        List<LayoutWare> outputs = solids.Where(w => w.Output).ToList();
+        List<LayoutWare> inputs = solids.Where(w => !w.Output).OrderByDescending(w => w.PerMachine).ToList();
+        List<LinePlan> plans = new List<LinePlan>();
+        for(int lines = Math.Min(4 - outputs.Count, inputs.Count); lines >= (inputs.Count + 1) / 2; lines--) {
+            List<List<LayoutWare>> groups = outputs.Select(w => new List<LayoutWare> { w }).Concat(pair(inputs, lines)).ToList();
+            for(int mask = 0; mask < 1 << groups.Count; mask++) {
+                List<BeltLine> all = new List<BeltLine>();
+                for(int side = 0; side < 2; side++) {
+                    all.AddRange(Enumerable.Range(0, groups.Count).Where(i => (mask >> i & 1) == side)
+                        .OrderByDescending(i => groups[i].Sum(w => w.PerMachine))
+                        .Select((i, place) => new BeltLine { Wares = groups[i], Output = i < outputs.Count, Side = side, Far = place > 0 }));
+                }
+                if(all.GroupBy(l => l.Side).Any(g => g.Count() > (g.Any(l => l.Snake) ? 1 : 2))) continue;
+                plans.Add(new LinePlan { Lines = all, Name = $"{lines}in{outputs.Count}out-{string.Concat(all.Select(l => l.Side))}" });
             }
             if(lines == 0) break;
         }

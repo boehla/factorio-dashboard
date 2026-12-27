@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useGraphMeta } from "./graphMeta";
-import type { BlueprintRequest, BlueprintSent, BuildListData, ItemFlag, RecipeIo, RecipeOption, StationBlockPlan, SupplyChain, SupplyNode } from "./types";
+import type { BlueprintRequest, BlueprintSent, BuildListData, ItemFlag, LocomotiveFuel, RecipeIo, RecipeOption, StationBlockPlan, SupplyChain, SupplyNode } from "./types";
 
 // --- REST ---
 async function call<T>(url: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -39,6 +39,10 @@ export const plannerApi = {
   blueprint: (req: BlueprintRequest, signal?: AbortSignal) => call<StationBlockPlan>(`${base}/blueprint`, "POST", req, signal),
   sendBlueprint: (req: BlueprintRequest, target: "hand" | "library", player?: string) =>
     call<BlueprintSent>(`${base}/blueprint/send`, "POST", { ...req, target, player }),
+  locomotiveFuel: (surface: string) =>
+    call<LocomotiveFuel>(`${base}/locomotive-fuel?surface=${encodeURIComponent(surface)}`),
+  setLocomotiveFuel: (item: string | null, count: number) =>
+    call<unknown>(`${base}/locomotive-fuel`, "PUT", { item, count }),
   setFlag: (surface: string, item: string, flag: ItemFlag, on: boolean) =>
     call<unknown>(`${base}/flags`, "PUT", { surface, item, flag, on })
 };

@@ -127,7 +127,7 @@ const PAD = 3;
 const LABEL_GAP = 16;
 interface View { x: number; y: number; w: number; h: number }
 
-export function BlueprintPreview({ text, machine }: { text: string; machine?: PreviewMachine }) {
+export function BlueprintPreview({ text, machine, wide = 1, high = 1 }: { text: string; machine?: PreviewMachine; wide?: number; high?: number }) {
   const [bp, setBp] = useState<Blueprint | null>(null);
   const [failed, setFailed] = useState(false);
   const [hover, setHover] = useState<Entity | null>(null);
@@ -248,10 +248,10 @@ export function BlueprintPreview({ text, machine }: { text: string; machine?: Pr
           ev.currentTarget.setPointerCapture(ev.pointerId);
         }}
         onPointerUp={() => { drag.current = null; }} onPointerMove={move} onPointerLeave={() => setHover(null)}>
-        {/* Die Zelle, in der der Block einrastet, mit ihrem Gleisring und dem der Nachbarn. */}
-        <rect x={0} y={0} width={128} height={128} fill="none" stroke="#374151" strokeWidth={0.3} strokeDasharray="2 1.5" />
-        <rect x={5} y={5} width={118} height={118} fill="none" stroke="#1f2937" strokeWidth={0.7} />
-        <rect x={-5} y={-5} width={138} height={138} fill="none" stroke="#1f2937" strokeWidth={0.7} />
+        {/* Die Zellen, in denen der Block einrastet, mit ihrem Gleisring und dem der Nachbarn. */}
+        <rect x={0} y={0} width={wide * 128} height={high * 128} fill="none" stroke="#374151" strokeWidth={0.3} strokeDasharray="2 1.5" />
+        <rect x={5} y={5} width={wide * 128 - 10} height={high * 128 - 10} fill="none" stroke="#1f2937" strokeWidth={0.7} />
+        <rect x={-5} y={-5} width={wide * 128 + 10} height={high * 128 + 10} fill="none" stroke="#1f2937" strokeWidth={0.7} />
         {shapes}
         {wires && lines}
         {stops.map(s => (

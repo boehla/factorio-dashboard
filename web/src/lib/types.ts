@@ -121,6 +121,17 @@ export interface BlockStation {
 /** block: Zug holt es, voll = Stillstand. overflow: Überschuss wird vernichtet. drain: alles wird vernichtet. */
 export type ByproductMode = "block" | "overflow" | "drain";
 
+/** Mit dem Zug, im Block selbst hergestellt oder ein offenes Rohr zum Anschließen. */
+export type IngredientSource = "station" | "make" | "open";
+
+/** Maschinen, die im Block eine Zutat herstellen. */
+export interface SiteMachines {
+  item: string;
+  recipe: string;
+  building: string;
+  count: number;
+}
+
 export interface WareFlow {
   item: string;
   type: string;
@@ -130,6 +141,9 @@ export interface WareFlow {
   byproduct: boolean;
   mode: ByproductMode | null;
   modes: ByproductMode[];
+  /** Woher eine Zutat kommt und was dafür möglich ist. */
+  source: IngredientSource | null;
+  sources: IngredientSource[];
   /** Brennstoff der Maschinen oder dessen Asche, nicht Teil des Rezepts. */
   fuel: boolean;
 }
@@ -156,7 +170,16 @@ export interface ProductionPlan {
   load: number;
   flows: WareFlow[];
   rows: number;
+  /** Größe des Blocks in Zellen. */
+  cellsWide: number;
+  cellsHigh: number;
   powerW: number;
+  /** Was der Block nebenbei für sich selbst herstellt. */
+  site: SiteMachines[];
+  /** Eine Zutat entsteht aus dem Produkt: Dieser Vorrat liegt als Bestellung in jedem der Gebäude. */
+  starter: { item: string; building: string; each: number; buildings: number } | null;
+  /** Name der Anordnung; dichte beginnen mit „dense“. */
+  variant: string;
 }
 
 export interface StationBlockPlan {
@@ -183,8 +206,24 @@ export interface BlueprintRequest {
   names: Record<string, string>;
   /** 0 = nur Stationen. */
   machines: number;
+  /** So viele Maschinen wie möglich, `machines` gilt dann nicht. */
+  most?: boolean;
+  /** Größe des Blocks in 128×128-Zellen. */
+  cellsWide?: number;
+  cellsHigh?: number;
   building?: string;
   byproducts: Record<string, ByproductMode>;
+  /** Zutat → Herkunft; ohne Eintrag entscheidet `include`. */
+  sources: Record<string, IngredientSource>;
+}
+
+/** Womit neue Loks losfahren; gilt für alle Blueprints. */
+export interface LocomotiveFuel {
+  /** null = womit die Züge der Ware schon fahren. */
+  item: string | null;
+  count: number;
+  usual: string | null;
+  choices: { name: string; trains: number; max: number }[];
 }
 
 /** Antwort des Mods, wenn ein Blueprint ins Spiel geschickt wurde. */
