@@ -29,10 +29,9 @@ internal sealed class RowPattern {
     public int Span(int machines) => machines * (Length + Gap) - Gap;
 
     /// <summary>Alle Muster fuer ein Rezept; leer, wenn die Anschluesse fuer dichte Reihen ungeeignet liegen.</summary>
-    public static List<RowPattern> All(LayoutRequest step) {
+    public static List<RowPattern> All(LayoutRequest step, List<LinePlan> plans) {
         // Auf den Kopf gestellt ist es dasselbe Muster, es faengt nur mit der anderen Reihe an.
         Dictionary<string, RowPattern> patterns = new Dictionary<string, RowPattern>();
-        List<LinePlan> plans = LinePlan.Shared(step);
         foreach(MachineView view in step.Views) {
             MachineView? turned = flipped(view, step.Views, mirror: true) ?? flipped(view, step.Views, mirror: false);
             if(turned == null) continue;
@@ -121,6 +120,11 @@ internal sealed class AisleSolver {
     private const int sample = 3;
     // Hinter Belts und Inserter-Tempo steckt immer etwas Leerlauf, beim Ablegen auf einen vollen Belt noch mehr.
     private const double inserterMargin = 0.8, outputMargin = 0.75;
+    // Auf dem Ring kommt nicht staendig vorbei, was die Maschine gerade braucht. Holt ein Inserter mehrere Waren, steht er
+    // ausserdem oft mit einer da, die gerade nicht hineinpasst.
+    private const double loopMargin = 0.5, mixedMargin = 0.35;
+    // So viele Filter hat ein Inserter.
+    private const int filterSlots = 5;
 
     private readonly LayoutParts parts;
     private readonly ConcurrentDictionary<(RowPattern, int Side, int Along, int Upper, int Lower), Lazy<Aisle?>> solved =
@@ -188,13 +192,15 @@ internal sealed class AisleSolver {
     private static IEnumerable<Shape> shapes(RowPattern pattern, int side, bool upper, bool lower) {
         List<BeltLine> lines = pattern.Plan.Lines.Where(l => l.Side == side).OrderBy(l => l.Far).ToList();
         bool both = upper && lower, pipes = pattern.FluidsAt(side) > 0;
+        // Ab drei Fluids brauchen die Tunnel zu den hinteren Rohren selbst noch Platz.
+        int lanesMost = pattern.FluidsAt(side) > 2 ? 7 : 4;
         if(lines.Count == 0) {
             int least = Math.Max(pipes ? 1 : 0, pattern.PowerSide == side ? 1 : 0);
             for(int width = least; width <= least + 4; width++) yield return new Shape(width);
         } else if(lines[0].Snake) {
             // Hin auf einem Belt und zurueck auf dem anderen; an jedem steht eine Reihe.
             BeltLine l = lines[0];
-            for(int lanes = 0; lanes < (pipes ? 4 : 1); lanes++) {
+            for(int lanes = 0; lanes < (pipes ? lanesMost : 1); lanes++) {
                 if(both) yield return new Shape(4 + lanes, lanes > 0, new[] { (l, 1, 0), (l, 2 + lanes, 1) });
                 else if(upper) yield return new Shape(3 + lanes, false, new[] { (l, 1, 0), (l, 2, 1) });
                 else yield return new Shape(3 + lanes, false, new[] { (l, lanes, 0), (l, lanes + 1, 1) });
@@ -210,20 +216,20 @@ internal sealed class AisleSolver {
             } else {
                 yield return new Shape(2, (lines[0], upper ? 1 : 0));
                 yield return new Shape(3, (lines[0], upper ? 2 : 0));
-                if(pipes) for(int lanes = 1; lanes < 4; lanes++) yield return new Shape(2 + lanes, (lines[0], upper ? 1 : lanes));
+                if(pipes) for(int lanes = 1; lanes < lanesMost; lanes++) yield return new Shape(2 + lanes, (lines[0], upper ? 1 : lanes));
             }
         } else if(both) {
             yield return new Shape(4, (lines[0], 1), (lines[1], 2));
             yield return new Shape(4, (lines[1], 1), (lines[0], 2));
         } else {
-            for(int lanes = 0; lanes < (pipes ? 4 : 1); lanes++) {
+            for(int lanes = 0; lanes < (pipes ? lanesMost : 1); lanes++) {
                 yield return new Shape(3 + lanes, (lines[0], upper ? 1 : lanes + 1), (lines[1], upper ? 2 : lanes));
                 yield return new Shape(3 + lanes, (lines[1], upper ? 1 : lanes + 1), (lines[0], upper ? 2 : lanes));
             }
         }
         if(!both || !pipes || lines.Count == 0) yield break;
         // Jede Reihe mit eigenen Belts, dazwischen die Rohre. Sie kommen unter den Belts durch dorthin.
-        for(int lanes = 1; lanes < 4; lanes++) {
+        for(int lanes = 1; lanes < lanesMost; lanes++) {
             int width = 2 * (lines.Count + 1) + lanes;
             yield return new Shape(width, true, lines.SelectMany((l, i) => new[] { (l, i + 1, 0), (l, width - 2 - i, 1) }).ToList());
         }
@@ -266,7 +272,7 @@ internal sealed class AisleSolver {
             List<MachinePort> ports = view.Ports.Where(p => p.Dir == facing).ToList();
             List<int> used = ports.Where(p => p.Fluid != null && pattern.SideOf[p.Group] == side).Select(offset).ToList();
             List<int> mine = Enumerable.Range(0, shape.Belts.Count).Where(i => shape.Belts[i].Of != 1 - role).ToList();
-            List<(int Offset, BeltLine Line, string Inserter)>? inserters = place(pattern, view.Width, used,
+            List<(int Offset, BeltLine Line, string Inserter, List<LayoutWare>? Only)>? inserters = place(pattern, view.Width, used,
                 mine.Select(i => (shape.Belts[i].Line, role == 0 ? shape.Belts[i].V : w - 1 - shape.Belts[i].V)).ToList());
             if(inserters == null) return null;
 
@@ -286,17 +292,15 @@ internal sealed class AisleSolver {
                     foreach(Tile t in outside) router.OwnEdge(t, facing, net.Id);
                     for(int i = 0; i < 2; i++) keepFree.Add(outside[0].Step(facing, i));
                 }
-                foreach((int o, BeltLine line, string name) in inserters) {
+                foreach((int o, BeltLine line, string name, List<LayoutWare>? only) in inserters) {
                     Tile t = at(u0 + o, v);
                     router.Block(t);
                     int grab = line.Output ? Dir.Opposite(facing) : facing;
-                    JsonObject? filter = null;
-                    if(line.Output && pattern.Plan.Lines.Count(l => l.Output) > 1) {
-                        filter = new JsonObject {
-                            ["use_filters"] = true,
-                            ["filters"] = new JsonArray(new JsonObject { ["index"] = 1, ["name"] = line.Wares[0].Name, ["quality"] = "normal", ["comparator"] = "=" })
-                        };
-                    }
+                    JsonObject? filter = only == null ? null : new JsonObject {
+                        ["use_filters"] = true,
+                        ["filters"] = new JsonArray(only.Select((ware, i) =>
+                            (JsonNode)new JsonObject { ["index"] = i + 1, ["name"] = ware.Name, ["quality"] = "normal", ["comparator"] = "=" }).ToArray())
+                    };
                     aisle.Entities.Add(LayoutTools.Single(name, world(t), grab, filter));
                     consumers.Add((t, t));
                     int belt = mine.First(i => shape.Belts[i].Line == line);
@@ -316,8 +320,8 @@ internal sealed class AisleSolver {
             aisle.Entities.Add(LayoutTools.Single(parts.Belt, world(at(u, v)), dir));
         }
         if(shape.Belts.Count == 2 && shape.Belts[0].Line.Snake) {
-            // Links der Sammelstrasse geht die Schlange von unten nach oben durch die Gaenge, rechts wieder hinunter.
-            (int enter, int leave) = along == Dir.West ? (shape.Belts[1].V, shape.Belts[0].V) : (shape.Belts[0].V, shape.Belts[1].V);
+            // Links der Sammelstrasse geht die Schlange von unten nach oben durch die Gaenge, rechts wieder hinunter; ein Ring umgekehrt.
+            (int enter, int leave) = along == Dir.West != shape.Belts[0].Line.Loop ? (shape.Belts[1].V, shape.Belts[0].V) : (shape.Belts[0].V, shape.Belts[1].V);
             int last = reach.Max(), turn = leave > enter ? Dir.South : Dir.North;
             for(int u = -Lead; u < last; u++) lay(u, enter, along);
             for(int v = enter; v != leave; v += Math.Sign(leave - enter)) lay(last, v, turn);
@@ -364,24 +368,44 @@ internal sealed class AisleSolver {
 
     /// <summary>Verteilt die Inserter einer Maschinenseite; null, wenn sie nicht hinpassen.</summary>
     /// <param name="lines">Belt und sein Abstand von der Maschine: 2 braucht lange Inserter.</param>
-    private List<(int, BeltLine, string)>? place(RowPattern pattern, int length, List<int> ports, List<(BeltLine Line, int Distance)> lines) {
-        List<(BeltLine Line, string Name)> wanted = new List<(BeltLine, string)>();
+    private List<(int, BeltLine, string, List<LayoutWare>?)>? place(RowPattern pattern, int length, List<int> ports, List<(BeltLine Line, int Distance)> lines) {
+        List<(BeltLine Line, string Name, List<LayoutWare>? Only)> wanted = new List<(BeltLine, string, List<LayoutWare>?)>();
+        bool sorted = pattern.Plan.Lines.Count(l => l.Output) > 1;
         foreach((BeltLine line, int distance) in lines) {
             if(distance > 2) return null;
             InserterKind kind = distance == 2 ? parts.LongInserter : parts.Inserter;
+            if(line.Loop) {
+                List<List<LayoutWare>> hands = share(line, kind);
+                if(hands.Count > 1 && distance == 1 && parts.FastInserter != null) hands = share(line, kind = parts.FastInserter);
+                wanted.AddRange(hands.Select(h => (line, kind.Name, hands.Count > 1 ? h : null)));
+                continue;
+            }
             int count = need(line, kind);
             if(distance == 1 && count > 1 && parts.FastInserter != null) {
                 kind = parts.FastInserter;
                 count = need(line, kind);
             }
-            for(int i = 0; i < count; i++) wanted.Add((line, kind.Name));
+            for(int i = 0; i < count; i++) wanted.Add((line, kind.Name, line.Output && sorted ? line.Wares : null));
         }
         List<int> free = Enumerable.Range(0, length).Except(ports).ToList();
         if(wanted.Count > free.Count) return null;
         List<int> chosen = free
             .OrderByDescending(o => ports.Count == 0 ? 3 : Math.Min(3, ports.Min(p => Math.Abs(p - o))))
             .ThenBy(o => Math.Abs(o - (length - 1) / 2.0)).Take(wanted.Count).OrderBy(o => o).ToList();
-        return wanted.Select((x, i) => (chosen[i], x.Line, x.Name)).ToList();
+        return wanted.Select((x, i) => (chosen[i], x.Line, x.Name, x.Only)).ToList();
+    }
+
+    /// <summary>Was jeder Inserter am Ring holt: Mengenstarkes bekommt eigene, vom Rest teilen sich mehrere Waren einen.</summary>
+    private static List<List<LayoutWare>> share(BeltLine line, InserterKind kind) {
+        double most = kind.PerSecond * mixedMargin;
+        if(line.PerMachine <= most) return new List<List<LayoutWare>> { line.Wares };
+        List<List<LayoutWare>> hands = new List<List<LayoutWare>>();
+        foreach(LayoutWare w in line.Wares.OrderByDescending(w => w.PerMachine)) {
+            List<LayoutWare>? hand = hands.FirstOrDefault(h => h.Count < filterSlots && h.Sum(x => x.PerMachine) + w.PerMachine <= most);
+            if(hand != null) hand.Add(w);
+            else for(int i = 0; i < Math.Max(1, (int)Math.Ceiling(w.PerMachine / (kind.PerSecond * loopMargin) - 1e-6)); i++) hands.Add(new List<LayoutWare> { w });
+        }
+        return hands;
     }
 
     private static int need(BeltLine line, InserterKind kind) =>

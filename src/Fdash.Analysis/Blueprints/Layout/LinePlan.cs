@@ -9,12 +9,35 @@ internal sealed class BeltLine {
     /// <summary>Zweiter Belt von der Maschine aus, nur mit langen Inserter erreichbar.</summary>
     public required bool Far { get; init; }
     /// <summary>
+    /// Beliebig viele Zutaten gemischt auf einem Belt, der im Kreis faehrt. Jede wird nur nachgelegt, solange
+    /// weniger als ihr Anteil unterwegs ist, damit keine die anderen verdraengt.
+    /// </summary>
+    public bool Loop { get; init; }
+    /// <summary>
     /// Der Belt faehrt als eine einzige Schlange nacheinander durch alle Gaenge, statt sich zu verzweigen. So kommt
     /// auch eine Ware ueberall an, von der es anfangs fast nichts gibt.
     /// </summary>
-    public bool Snake => !Output && Wares.Any(w => w.Scarce);
+    public bool Snake => !Output && (Loop || Wares.Any(w => w.Scarce));
     public double PerMachine => Wares.Sum(w => w.PerMachine);
     public string Name => string.Join("+", Wares.Select(w => w.Name));
+
+    /// <summary>
+    /// Auf welcher Spur eines <see cref="Loop"/> jede Ware faehrt: 0 links, 1 rechts. Beide sollen etwa gleich
+    /// viel tragen.
+    /// </summary>
+    public IReadOnlyDictionary<LayoutWare, int> Lanes() {
+        Dictionary<LayoutWare, int> lanes = new Dictionary<LayoutWare, int>();
+        double[] load = new double[2];
+        foreach(LayoutWare w in Wares.OrderByDescending(w => w.PerMachine)) {
+            int lane = load[0] <= load[1] ? 0 : 1;
+            lanes[w] = lane;
+            load[lane] += w.PerMachine;
+        }
+        return lanes;
+    }
+
+    /// <summary>Was eine Maschine je Sekunde von der staerker belasteten Spur eines <see cref="Loop"/> nimmt.</summary>
+    public double BusiestLane() => Lanes().GroupBy(l => l.Value).Max(g => g.Sum(l => l.Key.PerMachine));
 
     /// <summary>
     /// Was der Belt je Sekunde von jeder Ware traegt. Inserter legen nur auf die ferne Spur ab, ein Produkt
@@ -79,6 +102,34 @@ internal sealed class LinePlan {
                 plans.Add(new LinePlan { Lines = all, Name = $"{lines}in{outputs.Count}out-{string.Concat(all.Select(l => l.Side))}" });
             }
             if(lines == 0) break;
+        }
+        return plans;
+    }
+
+    /// <summary>
+    /// Aufteilungen mit einem Ring (<see cref="BeltLine.Loop"/>) fuer Rezepte mit vielen Zutaten. Er braucht eine Seite
+    /// fuer sich; auf der anderen liegen die Produkte und, wenn noch Platz ist, die mengenstaerksten Zutaten.
+    /// </summary>
+    public static List<LinePlan> Loops(LayoutRequest request) {
+        List<LayoutWare> solids = request.Wares.Where(w => !w.Fluid).ToList();
+        List<LayoutWare> outputs = solids.Where(w => w.Output).ToList();
+        List<LayoutWare> inputs = solids.Where(w => !w.Output).OrderByDescending(w => w.PerMachine).ToList();
+        List<LinePlan> plans = new List<LinePlan>();
+        if(outputs.Count > 2 || inputs.Count < 3) return plans;
+        // Was neben dem Ring faehrt: Nummern der Zutaten je Belt.
+        List<int[][]> beside = new List<int[][]> { Array.Empty<int[]>() };
+        if(outputs.Count < 2) beside.AddRange(new[] { new[] { new[] { 0 } }, new[] { new[] { 0, 1 } } });
+        if(outputs.Count == 0) beside.AddRange(new[] { new[] { new[] { 0 }, new[] { 1 } }, new[] { new[] { 0, 2 }, new[] { 1, 3 } } });
+        foreach(int[][] own in beside) {
+            int taken = own.Sum(o => o.Length);
+            if(inputs.Count - taken < 3) continue;
+            List<(List<LayoutWare> Wares, bool Output)> others = outputs.Select(w => (new List<LayoutWare> { w }, true))
+                .Concat(own.Select(o => (o.Select(i => inputs[i]).ToList(), false))).OrderByDescending(o => o.Item1.Sum(w => w.PerMachine)).ToList();
+            for(int side = 0; side < 2; side++) {
+                List<BeltLine> all = others.Select((o, place) => new BeltLine { Wares = o.Wares, Output = o.Output, Side = 1 - side, Far = place > 0 }).ToList();
+                all.Add(new BeltLine { Wares = inputs.Skip(taken).ToList(), Output = false, Side = side, Far = false, Loop = true });
+                plans.Add(new LinePlan { Lines = all, Name = $"ring{inputs.Count - taken}+{taken}in{outputs.Count}out-{side}" });
+            }
         }
         return plans;
     }

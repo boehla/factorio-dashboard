@@ -21,6 +21,8 @@ internal sealed class BlockSearch {
     private readonly Func<ProductionBlock, TimeSpan, bool> solveClassic;
     private readonly Func<ProductionBlock, bool, TimeSpan, bool> solveDense;
     private readonly bool single;
+    // Ob der klassische Anordner infrage kommt; einen Ring fuer viele Zutaten kennt nur der dichte.
+    private bool classic;
     private readonly bool anyBuilding;
     private readonly Stopwatch clock = new Stopwatch();
 
@@ -34,6 +36,7 @@ internal sealed class BlockSearch {
         this.solveClassic = solveClassic;
         this.solveDense = solveDense;
         this.single = single;
+        classic = single;
         anyBuilding = building == null;
     }
 
@@ -42,11 +45,12 @@ internal sealed class BlockSearch {
     /// <summary>Genau so viele Maschinen; geht das nicht, nennt der Plan die groesste Zahl, die ginge.</summary>
     public ProductionBlock Exactly(int machines) {
         ProductionBlock first = create(machines, null, 1);
-        if(single ? solveClassic(first, classicLimit) : solveDense(first, false, patience(first))) return first;
+        if(classic ? solveClassic(first, classicLimit) : solveDense(first, false, patience(first))) return first;
         string building = first.Plan.Building, failure = first.Plan.Failure ?? "";
-        if(single && sizeFailures.Contains(failure)) {
+        if(classic && (sizeFailures.Contains(failure) || failure is "too_many_solids" or "inserter_limit")) {
             ProductionBlock dense = create(machines, building, 1);
             if(solveDense(dense, false, patience(dense))) return dense;
+            if(failure == "too_many_solids") (first, failure, classic) = (dense, dense.Plan.Failure ?? "", false);
         }
         clock.Restart();
         ProductionBlock? better = otherBuilding(failure, b => {
@@ -69,6 +73,7 @@ internal sealed class BlockSearch {
         if(solveDense(first, true, patience(first)) && !single) return first;
         string building = first.Plan.Building, failure = first.Result != null ? "" : first.Plan.Failure ?? "";
         clock.Restart();
+        if(single && first.Result == null && !solveClassic(create(1, building, 1), searchLimit)) classic = false;
         bool crowded = first.Result == null && isCrowded(building, failure);
         ProductionBlock? best = largest(building, ceiling, crowded, first.Result != null ? first : null);
         return best ?? otherBuilding(failure, b => {
@@ -77,7 +82,7 @@ internal sealed class BlockSearch {
         }) ?? first;
     }
 
-    private bool solve(ProductionBlock b, bool most, TimeSpan limit) => single ? solveClassic(b, limit) : solveDense(b, most, limit);
+    private bool solve(ProductionBlock b, bool most, TimeSpan limit) => classic ? solveClassic(b, limit) : solveDense(b, most, limit);
 
     private ProductionBlock? otherBuilding(string failure, Func<string, ProductionBlock?> attempt) {
         if(!anyBuilding || !buildingFailures.Contains(failure)) return null;
@@ -109,10 +114,10 @@ internal sealed class BlockSearch {
         if(best == null) {
             ProductionBlock dense = create(1, building, 1);
             if(!crowded && solveDense(dense, true, single && !dense.HasPlants ? searchLimit : patience(dense))) best = dense;
-            else if(crowded && !single) return slower(1, building, true);
+            else if(crowded && !classic) return slower(1, building, true);
             if(best != null && best.Result!.Machines >= ceiling) return best;
         }
-        if(!single) return best;
+        if(!classic) return best;
         bool fits(int n) {
             if(clock.Elapsed > searchLimit) return false;
             ProductionBlock? b = crowded ? slower(n, building) : create(n, building, 1);

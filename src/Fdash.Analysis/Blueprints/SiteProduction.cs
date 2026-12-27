@@ -34,10 +34,9 @@ public sealed record StarterStock(string Item, string Building, int Each, int Bu
 internal sealed class SiteProduction {
     // Laenger wird es unuebersichtlich, und der Platz fehlt dann den eigentlichen Maschinen.
     private const int maxSteps = 4;
-    // Reserve, damit die Anlagen dem Bedarf nicht dauernd hinterherlaufen.
+    // Reserve, damit die Anlagen dem Bedarf nicht dauernd hinterherlaufen. Eine Rueckkopplung wuechse ohne sie nie bis
+    // zur letzten Maschine; ihr Ueberschuss fuellt danach noch lange den Belt, solange fehlt er an der Station.
     private const double margin = 1.05;
-    // Der Ueberschuss einer Rueckkopplung fuellt nur stundenlang ihren Belt, und das Produkt fehlt solange an der Station.
-    private const double loopMargin = 1.02;
 
     private readonly ProductionCatalog catalog;
     private readonly LayoutParts parts;
@@ -218,7 +217,7 @@ internal sealed class SiteProduction {
         return orders.OrderByDescending(o => o.Shapes[0].Width * o.Shapes[0].Height).ToList();
     }
 
-    private int countFor(Step step, double load) => Math.Max(1, (int)Math.Ceiling(load * (step.Feedback ? loopMargin : margin) / capacity(step) - 1e-6));
+    private int countFor(Step step, double load) => Math.Max(1, (int)Math.Ceiling(load * margin / capacity(step) - 1e-6));
 
     /// <summary>So viel vom Produkt geht je Sekunde in die Rueckkopplung.</summary>
     public double FeedbackFor(int machines) => loads(machines).Where(l => l.Step.Feedback).Sum(l => itemsFor(l.Step, l.PerSecond));

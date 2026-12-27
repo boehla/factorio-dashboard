@@ -437,6 +437,22 @@ Bei so einer Rückkopplung fährt der Belt mit der knappen Zutat als eine Schlan
 im Test ein Teil der Maschinen nie etwas ab. Zum Anfahren liegt in den Maschinen der Rückkopplung eine Bestellung
 über ein paar Stück vom Produkt, die Bauroboter bringen sie wie Module.
 
+**Mehr als sechs feste Zutaten**
+
+An eine Reihe passen vier Belts. Einer gehört dem Produkt, auf den anderen haben mit einer Ware je Spur sechs Zutaten
+Platz. Hat ein Rezept mehr, fahren sie gemischt im Kreis:
+
+- Neben den Stationen führt der Ring als gerades Stück nach unten. Jede Zutat fährt dort von der Seite auf, die Hälfte
+  von links, die andere von rechts; so tragen beide Spuren gleich viel.
+- Das letzte Tile jeder Auffahrt sperrt per Schaltung. Es zählt nur, was auf den acht Belts direkt dahinter liegt. Die
+  erste Fassung zählte den ganzen Ring: Dann lag jede Ware als ein Klumpen da und kam nur einmal je Runde vorbei.
+- Mengenstarke Zutaten bekommen eigene Inserter mit Filter. Sonst steht einer mit einer Ware da, die gerade nicht
+  hineinpasst, während die andere fehlt.
+- Ein Ring trägt rund 8 Items/s. Brauchen die Maschinen mehr, gibt es mehrere nebeneinander. Die ein oder zwei
+  mengenstärksten Zutaten fahren wenn möglich auf einem eigenen Belt.
+- Grenzen: höchstens zwei feste Produkte, elf Stationen in einer Zelle und 16 in einem hohen Block. Sehr schnelle
+  Rezepte wie `small-parts-02` (48 Items/s je Maschine) gehen nicht.
+
 **Dazu**
 
 - Lampen neben den Masten, ganz am Ende des Blueprints, und nur wo Platz ist.
@@ -446,7 +462,14 @@ im Test ein Teil der Maschinen nie etwas ab. Zum Anfahren liegt in den Maschinen
 
 | Rezept | 1×1 | 1×2 | 2×1 | 2×2 |
 |---|---|---|---|---|
-| `seaweed-1`, Wasser aus eigenen Pumpen | 42 | 106 | 109 | 252 |
-| `sea-sponge-1`, Setzlinge und Schlamm aus dem Block | 36 | 94 | 103 | 273 |
+| `seaweed-1`, Module `seaweed-mk02`, Wasser aus eigenen Pumpen | 41 | 100 | 96 | 216 |
+| `sea-sponge-1`, Setzlinge aus dem Block | 38 | 105 | 109 | 281 |
+| `chemical-science-pack`, neun feste Zutaten | 7 | 97 | 102 | 237 |
+| `trits`, sieben feste Zutaten | 6 | 78 | 67 | 229 |
+| `electronic-circuit`, sieben feste Zutaten | 8 | 10 | 9 | 12 |
 
-Zum Vergleich: Der Schwamm-Block im Save hat 72 Kulturen auf 1×2 Zellen.
+Zum Vergleich: Der Schwamm-Block im Save hat 72 Kulturen auf 1×2 Zellen. Bei großen Blöcken entscheidet oft die
+Zeitgrenze, auf einem langsameren Rechner kommen ein paar Maschinen weniger heraus.
+
+Nicht berücksichtigt sind die TURD-Entscheidungen von Pyanodons. Das Spiel wendet sie über ein verstecktes Beacon an, der
+Mod exportiert sie nicht. Im Save laufen die `creature-chamber` deshalb 10 % langsamer als im Dialog angegeben.

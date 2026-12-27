@@ -949,11 +949,11 @@ Check("blueprint: options change stations and names, but never to an unknown nam
 Check("blueprint: without trains there are no schedules either",
     custom.Trains == 0 && BlueprintOf(custom)["schedules"] == null && EntitiesOf(BlueprintOf(custom), "locomotive").Count == 0);
 
-StationBlockPlan crowded = bpPlanner.Plan(BpRecipe("big", new[] { "p" }, Enumerable.Range(1, 10).Select(i => "i" + i).ToArray()), null, new StationBlockOptions());
+StationBlockPlan crowded = bpPlanner.Plan(BpRecipe("big", new[] { "p" }, Enumerable.Range(1, 11).Select(i => "i" + i).ToArray()), null, new StationBlockOptions());
 Check("blueprint: too many stations are refused", crowded is { Error: "too_many_stations", Blueprint: null });
-StationBlockPlan full = bpPlanner.Plan(BpRecipe("big", new[] { "p" }, Enumerable.Range(1, 9).Select(i => "i" + i).ToArray()), null, new StationBlockOptions());
-Check("blueprint: ten stations fit into the cell", full.Error == null && PowerNetworks(BlueprintOf(full)) == 1
-    && EntitiesOf(BlueprintOf(full), "train-stop").Min(e => (double)e["position"]!["y"]!) == 21);
+StationBlockPlan full = bpPlanner.Plan(BpRecipe("big", new[] { "p" }, Enumerable.Range(1, 10).Select(i => "i" + i).ToArray()), null, new StationBlockOptions());
+Check("blueprint: eleven stations fit into the cell", crowded.MaxStations == 11 && full.Error == null && PowerNetworks(BlueprintOf(full)) == 1
+    && EntitiesOf(BlueprintOf(full), "train-stop").Min(e => (double)e["position"]!["y"]!) == 13);
 
 StationBlockPlan blind = new StationBlockPlanner(TrainGroupIndex.Empty, bpStations, new HashSet<string>())
     .Plan(BpRecipe("gear", new[] { "gear" }, "coal", "~steam"), null, new StationBlockOptions());
@@ -1127,8 +1127,65 @@ Check("dense: everything stays on the free ground of the cells", packed.All(p =>
         double x = (double)e["position"]!["x"]!, y = (double)e["position"]!["y"]!;
         return x - w / 2 >= 8 && y - h / 2 >= 8 && x + w / 2 <= p.Key.Item1 * 128 - 8 && y + h / 2 <= p.Key.Item2 * 128 - 8;
     })));
-Check("dense: stations stay in the lower left cell", EntitiesOf(BlueprintOf(packed[(2, 2)]), "train-stop")
-    .All(e => (double)e["position"]!["x"]! < 128 && (double)e["position"]!["y"]! > 128));
+Check("dense: stations are stacked upwards from the lower left cell", EntitiesOf(BlueprintOf(packed[(2, 2)]), "train-stop") is var stacked
+    && stacked.All(e => (double)e["position"]!["x"]! < 128) && stacked.Max(e => (double)e["position"]!["y"]!) == 128 + 93);
+
+// Mehr feste Zutaten, als Belts an eine Maschine passen: alle fahren gemischt im Kreis, jede hinter ihrer Sperre.
+static string? RingFault(StationBlockPlan plan, string building, int rings, params string[] items) {
+    JsonObject bp = BlueprintOf(plan);
+    Dictionary<int, JsonObject> byId = bp["entities"]!.AsArray().Select(e => e!.AsObject()).ToDictionary(e => (int)e["entity_number"]!);
+    Dictionary<(int X, int Y), JsonObject> at = new Dictionary<(int, int), JsonObject>();
+    foreach(JsonObject e in byId.Values.Where(e => (string)e["name"]! is "transport-belt" or "underground-belt" || (string)e["name"]! == building)) foreach((int, int) t in TilesOf(e)) at[t] = e;
+    (int X, int Y) Step((int X, int Y) t, int dir, int n = 1) => (t.X + n * new[] { 0, 1, 0, -1 }[dir], t.Y + n * new[] { -1, 0, 1, 0 }[dir]);
+    int DirOf(JsonObject e) => (int)(e["direction"] ?? 0)! / 4;
+    // Eine Sperre und die Belts, die fuer sie zaehlen, haengen an einem Kabel fuer sich.
+    ILookup<int, int> wires = bp["wires"]!.AsArray().Select(w => w!.AsArray().Select(x => (int)x!).ToArray()).Where(w => w[1] == 1 && w[3] == 1)
+        .SelectMany(w => new[] { (w[0], w[2]), (w[2], w[0]) }).ToLookup(w => w.Item1, w => w.Item2);
+    List<(string Item, int Limit, (int X, int Y) Onto, int Side)> gates = new List<(string, int, (int, int), int)>();
+    foreach(JsonObject gate in byId.Values.Where(e => (string)e["name"]! == "transport-belt" && (bool?)e["control_behavior"]?["circuit_enabled"] == true)) {
+        JsonNode condition = gate["control_behavior"]!["circuit_condition"]!;
+        (int X, int Y) onto = Step(TilesOf(gate)[0], DirOf(gate));
+        HashSet<int> net = new HashSet<int> { (int)gate["entity_number"]! };
+        Stack<int> open = new Stack<int>(net);
+        while(open.TryPop(out int id)) foreach(int other in wires[id]) if(net.Add(other)) open.Push(other);
+        HashSet<(int, int)> counting = net.Select(id => byId[id]).Where(e => (int?)e["control_behavior"]?["circuit_contents_read_mode"] == 1).Select(e => TilesOf(e)[0]).ToHashSet();
+        if(counting.Count != net.Count - 1 || !counting.SetEquals(Enumerable.Range(0, 8).Select(n => Step(onto, DirOf(at[onto]), n)))) return $"the gate at {onto} counts the wrong belts";
+        gates.Add(((string)condition["first_signal"]!["name"]!, (int)condition["constant"]!, onto, DirOf(gate)));
+    }
+    HashSet<JsonObject> served = new HashSet<JsonObject>();
+    int found = 0;
+    while(gates.Count > 0) {
+        // Rundherum, bis der Belt wieder am Anfang ankommt.
+        HashSet<(int X, int Y)> ring = new HashSet<(int, int)>();
+        (int X, int Y) t = gates[0].Onto;
+        while(ring.Add(t)) {
+            if(!at.TryGetValue(t, out JsonObject? e) || (string)e["name"]! == building) return $"ring is open at {t}";
+            int dir = DirOf(e);
+            t = Step(t, dir, (string?)e["type"] == "input" ? Enumerable.Range(1, 5).First(n => at.TryGetValue(Step(t, dir, n), out JsonObject? up) && (string?)up["type"] == "output" && DirOf(up) == dir) : 1);
+        }
+        if(t != gates[0].Onto) return $"ring closes at {t}";
+        found++;
+        List<(string Item, int Limit, (int X, int Y) Onto, int Side)> mine = gates.Where(g => ring.Contains(g.Onto)).ToList();
+        gates.RemoveAll(mine.Contains);
+        // Hoechstens zwei der mengenstaerksten Zutaten fahren auf einem Belt daneben.
+        List<string> names = mine.Select(g => g.Item).ToList();
+        if(names.Distinct().Count() != names.Count || names.Except(items).Any() || names.Count < items.Length - 2) return "gates " + string.Join(",", names);
+        // Links und rechts aufgefahren heisst: je eine Spur. Keine darf je voll werden, dort passen 32 auf acht Belts.
+        if(mine.Any(g => g.Limit < 1) || mine.GroupBy(g => g.Side).Any(lane => lane.Sum(g => g.Limit) > 26)) return "limits " + string.Join("+", mine.Select(g => g.Limit));
+        foreach(JsonObject e in byId.Values.Where(e => ((string)e["name"]!).EndsWith("inserter"))) {
+            if(ring.Contains(Step(TilesOf(e)[0], DirOf(e))) && at.TryGetValue(Step(TilesOf(e)[0], (DirOf(e) + 2) % 4), out JsonObject? m)) served.Add(m);
+        }
+    }
+    if(found < rings) return $"{found} rings";
+    return served.Count == EntitiesOf(bp, building).Count ? null : $"{served.Count} machines at the ring";
+}
+string[] parts9 = { "copper", "iron", "gear", "gravel", "coal", "tar", "steel", "stone", "sand" };
+RecipeProto kit = BlockRecipe("kit", 30, new[] { Solid("wood", 1) }, parts9.Select((n, i) => Solid(n, 1 + i % 4)).ToArray());
+StationBlockPlan ringed = blockPlanner.Plan(kit, null, new StationBlockOptions { Machines = 6 });
+Check("ring: nine solid ingredients run in a circle past every machine", BlockFault(ringed, "plant") == null && CountOf(ringed, "plant") == 6 && RingFault(ringed, "plant", 1, parts9) == null);
+StationBlockPlan ringedMost = PlanMost(kit, 1, 2);
+Check("ring: a large block gets as many rings as its machines need", BlockFault(ringedMost, "plant") == null 
+    && RingFault(ringedMost, "plant", 2, parts9) == null);
 StationBlockPlan wideBlock = blockPlanner.Plan(simple, null, new StationBlockOptions { Machines = 30, CellsWide = 2, CellsHigh = 1 });
 Check("dense: a fixed number is met exactly", BlockFault(wideBlock, "plant") == null && CountOf(wideBlock, "plant") == 30);
 

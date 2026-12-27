@@ -25,14 +25,15 @@ public sealed record BlockTrain(string Group, JsonArray Records, JsonArray Inter
 /// immer auf derselben Hoehe, darunter liegt fuer alle Bloecke dieselbe Anbindung.
 /// </summary>
 public sealed class StationBlockBuilder {
-    /// <summary>So viele Stationen sind in einem Block tatsaechlich belegt.</summary>
-    public const int MaxStations = 10;
-
     private const int cellSize = 128;
     private const int stopX = 55;
     private const int lowestStopY = 93;
     private const int gapAboveFluid = 6;
     private const int gapAboveItem = 8;
+    // Hoeher hinauf stiesse die oberste Schleife an den Gleisring.
+    private const int highestStopY = 10;
+    // In einem hohen Block waere Platz fuer mehr, aber alle Zuege teilen sich eine Einfahrt.
+    private const int mostStops = 16;
     // Ein Zug faehrt erst selbst los, wenn diese Menge ganz geliefert ist. Mehr
     // als die 45, unter denen die Interrupts tanken schicken, aber nicht viel mehr.
     private const string pole = "medium-electric-pole";
@@ -76,6 +77,12 @@ public sealed class StationBlockBuilder {
     }
 
     public int EntityCount => entities.Count;
+
+    /// <summary>Ob so viele Haltestellen uebereinander Platz haben.</summary>
+    public static bool Holds(int items, int fluids, int cellsHigh = 1) {
+        int height = items * gapAboveItem + fluids * gapAboveFluid - (fluids > 0 ? gapAboveFluid : gapAboveItem);
+        return items + fluids <= mostStops && lowestStopY + (cellsHigh - 1) * cellSize - height >= highestStopY;
+    }
 
     /// <summary>Haengt eine Station unten an; die Reihenfolge der Aufrufe ist die Reihenfolge im Block.</summary>
     public void Add(BlockStation station, BlockTrain? train) => slots.Add((station, train));

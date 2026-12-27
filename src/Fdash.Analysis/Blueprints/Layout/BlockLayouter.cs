@@ -210,7 +210,7 @@ internal sealed class BlockLayouter {
                             continue;
                         }
                         int stations = request.Wares.Count(w => w.Fluid && w.Station) + flow.Stops.Values.Sum();
-                        if(stations > StationBlockBuilder.MaxStations) {
+                        if(!StationBlockBuilder.Holds(flow.Stops.Values.Sum(), request.Wares.Count(w => w.Fluid && w.Station))) {
                             count("too_many_stations");
                             continue;
                         }

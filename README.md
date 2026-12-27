@@ -32,7 +32,8 @@ grow in one direction, so you can build a few machines first and extend them lat
 
 Ask for as many machines as possible to get a dense layout instead, also across 1×2, 2×1 or 2×2 cells. Ingredients can
 be made inside the block when they need nothing from outside: water from pumps, short chains such as mud from soil and
-water, and feedback loops such as seedlings grown from the product.
+water, and feedback loops such as seedlings grown from the product. Recipes with more ingredients than belts fit beside a
+machine, such as science packs, get a circular belt that carries all of them evenly mixed.
 
 Machine status grouped by bottleneck, ore patches with remaining lifetime, and the train network:
 

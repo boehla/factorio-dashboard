@@ -30,7 +30,7 @@ const FAILED: Record<string, string> = {
   heat: "Dieses Gebäude läuft mit Hitze, das kann der Generator nicht.",
   no_fuel: "Für dieses Gebäude ist kein passender Brennstoff bekannt.",
   special_pipes: "Dieses Gebäude hat Anschlüsse, an die kein normales Rohr passt.",
-  too_many_solids: "Das Rezept hat zu viele feste Waren. An einer Reihe haben höchstens vier Belts Platz.",
+  too_many_solids: "Das Rezept hat zu viele feste Waren. Mehr als zwei feste Produkte und viele Zutaten zugleich passen nicht an eine Reihe.",
   inserter_limit: "An eine Maschine passen nicht genug Inserter für diese Mengen.",
   too_many_stations: "Der Block bräuchte mehr Stationen, als in die Zelle passen.",
   belt_limit: "Die Mengen sind zu groß für die Belts an einer Reihe.",
@@ -326,6 +326,12 @@ function BlueprintDialog({ anchor, surface, item, recipes, onClose }:
               {m.count} × <ItemIcon name={m.building} size={18} />{m.building} für {m.item}
             </span>
           ))}
+        </div>
+      )}
+      {production?.ok && production.rings > 0 && (
+        <div className="text-xs text-gray-400">
+          So viele Zutaten fahren gemischt auf {production.rings === 1 ? "einem Ring" : `${production.rings} Ringen`}. Jede Auffahrt
+          sperrt per Schaltung, sobald genug von ihrer Ware vorbeikommt. Bitte nichts anderes auf den Ring legen, es käme nie wieder herunter.
         </div>
       )}
       {production?.ok && production.starter && (

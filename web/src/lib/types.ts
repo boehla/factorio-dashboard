@@ -170,6 +170,8 @@ export interface ProductionPlan {
   load: number;
   flows: WareFlow[];
   rows: number;
+  /** Belts, auf denen viele Zutaten gemischt im Kreis fahren. */
+  rings: number;
   /** Größe des Blocks in Zellen. */
   cellsWide: number;
   cellsHigh: number;

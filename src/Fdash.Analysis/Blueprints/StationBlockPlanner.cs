@@ -51,7 +51,7 @@ public sealed partial class StationBlockPlanner {
             Label = main,
             Stations = list,
             TrainDataKnown = groups.Known,
-            MaxStations = StationBlockBuilder.MaxStations
+            MaxStations = Enumerable.Range(1, 30).Last(n => holds(list.Where(s => s.Included).Take(n)))
         };
         if((options.Machines > 0 || options.Most) && catalog != null) {
             planProduction(plan, recipe, main, options, catalog, cancel);
@@ -60,7 +60,7 @@ public sealed partial class StationBlockPlanner {
         List<BlockStation> included = list.Where(s => s.Included).ToList();
         if(included.Count == 0) {
             plan.Error = "no_stations";
-        } else if(included.Count > StationBlockBuilder.MaxStations) {
+        } else if(!holds(included)) {
             plan.Error = "too_many_stations";
         } else {
             StationBlockBuilder builder = new StationBlockBuilder();
@@ -70,6 +70,11 @@ public sealed partial class StationBlockPlanner {
             plan.Trains = included.Count(s => s.Train);
         }
         return plan;
+    }
+
+    private static bool holds(IEnumerable<BlockStation> stations) {
+        List<BlockStation> all = stations.ToList();
+        return StationBlockBuilder.Holds(all.Count(s => s.Type != "fluid"), all.Count(s => s.Type == "fluid"));
     }
 
     private static string iconType(RecipeProto recipe, string main) =>

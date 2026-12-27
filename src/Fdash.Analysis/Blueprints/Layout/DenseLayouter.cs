@@ -16,6 +16,8 @@ internal sealed class DenseLayouter {
     private const int cell = 128, margin = 8, corner = StationBlockBuilder.FieldCorner;
     private const int rightOfStations = 100;
     private const int rightZone = 89, leftOfStations = 36;
+    // Spalten je Ring neben den Stationen, und so viele Belts hinter einer Auffahrt zaehlen mit: bis zur naechsten Station.
+    private const int ringPitch = 6, meter = 8, redWire = 1;
     // Auf demselben Rechner laeuft meist auch der Spielserver.
     private static readonly int parallel = Math.Clamp(Environment.ProcessorCount / 3, 1, 4);
 
@@ -110,9 +112,20 @@ internal sealed class DenseLayouter {
     private sealed record Flow(List<Trunk> Trunks, List<Stop> Stops);
 
     public LayoutResult? Solve() {
-        List<RowPattern> patterns = RowPattern.All(main);
+        LayoutResult? best = solve(LinePlan.Shared(main));
+        if(best != null || Failure is not ("too_many_solids" or "inserter_limit") || clock.Elapsed > limit) return best;
+        // An der Maschine ist kein Platz fuer so viele Belts, also kommen die Zutaten gemischt auf einen Ring.
+        List<LinePlan> loops = LinePlan.Loops(main);
+        if(loops.Count == 0) return null;
+        Attempts.Clear();
+        Failure = null;
+        return solve(loops);
+    }
+
+    private LayoutResult? solve(List<LinePlan> plans) {
+        List<RowPattern> patterns = RowPattern.All(main, plans);
         if(patterns.Count == 0) {
-            Failure = LinePlan.Shared(main).Count == 0 ? "too_many_solids" : "open_sides";
+            Failure = plans.Count == 0 ? "too_many_solids" : "open_sides";
             return null;
         }
         patterns = patterns.AsParallel().AsOrdered().WithDegreeOfParallelism(parallel).SelectMany(aisles.Spaced).ToList();
@@ -138,7 +151,8 @@ internal sealed class DenseLayouter {
     /// <summary>Mehr Maschinen beliefern die Haltestellen einer Zelle nicht, wie auch immer sie stehen.</summary>
     private int supplied() {
         List<LayoutWare> wares = main.Wares.Where(w => w.Station).ToList();
-        bool enough(int n) => wares.Sum(w => w.Fluid ? 1 : (int)Math.Ceiling(n * w.PerMachine / parts.StationPerSecond - 1e-6)) <= StationBlockBuilder.MaxStations;
+        bool enough(int n) => StationBlockBuilder.Holds(wares.Where(w => !w.Fluid).Sum(w => (int)Math.Ceiling(n * w.PerMachine / parts.StationPerSecond - 1e-6)),
+            wares.Count(w => w.Fluid), request.CellsHigh);
         int low = 1, high = 4000;
         while(high - low > 1) {
             int middle = (low + high) / 2;
@@ -310,6 +324,11 @@ internal sealed class DenseLayouter {
     private int beltLimit(RowPattern p) {
         int most = int.MaxValue;
         foreach(BeltLine line in p.Plan.Lines) {
+            if(line.Loop) {
+                double share = line.BusiestLane();
+                most = Math.Min(most, Math.Max((int)(ringLane / 2 / share + 1e-6), share <= ringLane + 1e-6 ? 1 : 0));
+                continue;
+            }
             double each = line.Wares.Max(w => w.PerMachine);
             // Jede Reihe legt auf ihre eigene Spur ab, Zutaten teilen sich beide Reihen.
             most = Math.Min(most, (int)((line.Output ? lane : line.Wares.Count > 1 ? lane / 2 : spread / 2) / each + 1e-6));
@@ -321,6 +340,8 @@ internal sealed class DenseLayouter {
     private double full => Math.Min(parts.BeltPerSecond * 0.95, parts.StationPerSecond);
     // Ganz ausgereizt bekommen die letzten Maschinen eines verzweigten Belts zu wenig ab.
     private double spread => parts.StationPerSecond * 0.93;
+    // Ein Ring faehrt nur, solange er Luecken hat, und auch hinter der letzten Maschine muss noch von allem etwas da sein.
+    private double ringLane => parts.BeltPerSecond / 2 * 0.55;
 
     /// <summary>Stellt die Reihen wirklich zusammen und zaehlt, wie viele Maschinen neben den Stationen Platz haben.</summary>
     private void refine(Candidate c) {
@@ -379,11 +400,11 @@ internal sealed class DenseLayouter {
         return spans.Count == 0 ? 0 : spans.SelectMany(s => new[] { s.From, s.To }).Max(y => spans.Count(s => s.From < y && s.To >= y));
     }
 
+    private bool holds(List<Stop> stops) =>
+        StationBlockBuilder.Holds(stops.Count(s => !s.Ware.Fluid), stops.Count(s => s.Ware.Fluid), request.CellsHigh) || count("too_many_stations");
+
     private Ground? groundFor(List<Stop> stops) {
-        if(stops.Count > StationBlockBuilder.MaxStations) {
-            count("too_many_stations");
-            return null;
-        }
+        if(!holds(stops)) return null;
         string key = string.Join("|", stops.Select(s => s.Ware.Key + s.Index));
         lock(grounds) {
             if(!grounds.TryGetValue(key, out (List<Stop>, Ground Ground) g)) grounds[key] = g = (stops, prepare(stops));
@@ -475,10 +496,12 @@ internal sealed class DenseLayouter {
             // Von unten nach oben, links und rechts gemischt: So bleibt jeder Strang ein kurzes Stueck.
             List<End> ends = bands.SelectMany(b => b.Aisles.SelectMany((a, i) => a.Aisle.Belts.Where(x => x.Line == line).Select(x => new End(b, i, x))))
                 .OrderByDescending(e => e.Y).ToList();
-            // Eine Schlange geht links hinauf und rechts wieder hinunter.
+            // Eine Schlange geht links hinauf und rechts wieder hinunter, ein Ring umgekehrt: Er kommt unten aus den Auffahrten.
             if(line.Snake) ends = ends.Where(e => e.Band.Along == Dir.West).Concat(ends.Where(e => e.Band.Along == Dir.East).Reverse()).ToList();
+            if(line.Loop) ends.Reverse();
             double loadOf(End end, LayoutWare w) => end.Served * w.PerMachine;
             bool fits(List<End> group) {
+                if(line.Loop) return group.Sum(e => e.Served) * line.BusiestLane() <= ringLane + 1e-6;
                 List<double> loads = group.Select(e => line.Wares.Max(w => loadOf(e, w))).ToList();
                 if(group.Count == 1) return true;
                 if(!line.Output) return loads.Sum() <= (line.Wares.Count > 1 ? lane : spread) + 1e-6;
@@ -493,6 +516,10 @@ internal sealed class DenseLayouter {
             foreach(End end in ends) {
                 if(groups.Count > 0 && fits(groups[^1].Append(end).ToList())) groups[^1].Add(end);
                 else groups.Add(new List<End> { end });
+            }
+            if(line.Loop && groups.Any(g => !fits(g))) {
+                count("belt_limit");
+                return null;
             }
             List<Trunk> mine = groups.Select((g, i) => new Trunk(line, i, g, new Dictionary<LayoutWare, int>())).ToList();
             foreach(LayoutWare w in line.Wares) {
@@ -524,14 +551,19 @@ internal sealed class DenseLayouter {
         stops.InsertRange(0, main.Wares.Where(w => w.Fluid && w.Station && w.Output).Select(w => new Stop(w, 0)));
         // Waren fuer einen gemeinsamen Belt stehen untereinander.
         stops.AddRange(inputs.OrderBy(s => s.Index).ThenBy(s => p.Plan.Lines.FindIndex(l => !l.Output && l.Wares.Contains(s.Ware))));
-        if(stops.Count > StationBlockBuilder.MaxStations) {
-            count("too_many_stations");
-            return null;
-        }
-        return new Flow(trunks, stops);
+        return holds(stops) ? new Flow(trunks, stops) : null;
     }
 
     // --------------------------------------------------------------- Bauen
+
+    /// <summary>
+    /// Der Anfang eines <see cref="BeltLine.Loop"/>: ein Stueck Belt neben den Stationen, auf das jede Zutat von der Seite
+    /// auffaehrt.
+    /// </summary>
+    /// <param name="In">Oberstes Tile, dort kommt der Ring zurueck.</param>
+    /// <param name="Out">Das Tile hinter dem untersten.</param>
+    /// <param name="Gates">Das letzte Tile der Auffahrt je Ware; es sperrt, wenn genug davon auf dem Ring ist.</param>
+    private sealed record Ring(Trunk Trunk, Tile In, Tile Out, Dictionary<LayoutWare, Crossing> Gates);
 
     /// <summary>Alles, was beim Bauen eines Kandidaten zusammengetragen wird.</summary>
     private sealed class Site {
@@ -544,6 +576,7 @@ internal sealed class DenseLayouter {
         public List<Tile> Unlit { get; } = new List<Tile>();
         /// <summary>Wo eine Anlage ein Item ausgibt.</summary>
         public Dictionary<string, Crossing> Made { get; } = new Dictionary<string, Crossing>();
+        public List<Ring> Rings { get; } = new List<Ring>();
         /// <summary>Wo das Produkt in die Anlage faehrt, die sich davon bedient.</summary>
         public BeltGoal? Feedback { get; set; }
 
@@ -566,7 +599,7 @@ internal sealed class DenseLayouter {
             Router = new Router(parts.BeltReach, parts.PipeReach, width, height),
             LaneLimit = parts.BeltPerSecond / 2 * 0.97,
             Result = new LayoutResult {
-                Rows = c.Bands.Sum(b => b.Rows.Count), Machines = c.Machines, Stops = flow.Stops,
+                Rows = c.Bands.Sum(b => b.Rows.Count), Rings = flow.Trunks.Count(t => t.Line.Loop), Machines = c.Machines, Stops = flow.Stops,
                 Variant = $"dense {c.Pattern.Plan.Name} dir{c.Pattern.Views[0].Direction}{(c.Pattern.Views[0].Mirror ? "m" : "")} {string.Join("+", c.Bands.Select(b => $"{b.Rows.Count}x{b.Rows[^1]}"))} bus{c.From}-{c.To}"
             }
         };
@@ -591,6 +624,10 @@ internal sealed class DenseLayouter {
                 count("no_space");
                 return null;
             }
+        }
+        if(!placeRings(c, flow, ground, site)) {
+            count("no_space");
+            return null;
         }
         if(!placePlants(c, flow, ground, site)) {
             count("no_plant_space");
@@ -688,6 +725,72 @@ internal sealed class DenseLayouter {
         return true;
     }
 
+    /// <summary>
+    /// Stellt die Auffahrten der Ringe neben die Stationen, jede auf die Hoehe ihrer Station. Hinter jeder zaehlen die
+    /// naechsten Belts, was dort liegt, und sperren sie, sobald es fuer ihre Ware reicht. So faehrt jede gleichmaessig
+    /// verteilt; zaehlte man den ganzen Ring, kaeme sie als ein langer Klumpen nur einmal je Runde vorbei.
+    /// </summary>
+    private bool placeRings(Candidate c, Flow flow, Ground ground, Site site) {
+        Router router = site.Router;
+        List<LayoutEntity> entities = site.Result.Entities;
+        // Vor der Auffahrt muss noch ein Splitter Platz haben, der zum naechsten Ring abzweigt.
+        int x = rightZone + 4;
+        foreach(Trunk t in flow.Trunks.Where(t => t.Line.Loop)) {
+            Dictionary<LayoutWare, int> rows = t.Line.Wares.Where(w => !w.Made)
+                .ToDictionary(w => w, w => ground.Terminals.First(g => g.Stop.Ware == w && g.Stop.Index == t.StopOf[w]).At.Y);
+            int bottom = rows.Values.DefaultIfEmpty(height / 2).Max();
+            foreach(LayoutWare w in t.Line.Wares.Where(w => w.Made)) rows[w] = bottom += meter;
+            int top = rows.Values.Min() - 1;
+            bottom += meter - 1;
+            if(x + 2 > c.To || bottom >= height - margin) return false;
+            IReadOnlyDictionary<LayoutWare, int> lanes = t.Line.Lanes();
+            List<Tile> claimed = Enumerable.Range(top, bottom - top + 1).Select(y => new Tile(x, y)).ToList();
+            claimed.AddRange(rows.Select(r => new Tile(lanes[r.Key] == 0 ? x - 1 : x + 1, r.Value)));
+            if(claimed.Any(router.IsBlocked)) return false;
+            foreach(Tile tile in claimed) router.Block(tile);
+
+            Dictionary<int, LayoutWare> wareAt = rows.ToDictionary(r => r.Value, r => r.Key);
+            Dictionary<LayoutWare, int> limits = limitsFor(t.Line, t.Ends.Sum(e => e.Served));
+            Dictionary<LayoutWare, Crossing> gates = new Dictionary<LayoutWare, Crossing>();
+            int counting = 0;
+            for(int y = top; y <= bottom; y++) {
+                if(wareAt.TryGetValue(y, out LayoutWare? w)) {
+                    Crossing gate = lanes[w] == 0 ? new Crossing(new Tile(x - 1, y), Dir.East) : new Crossing(new Tile(x + 1, y), Dir.West);
+                    entities.Add(LayoutTools.Single(parts.Belt, gate.At, gate.Dir, new JsonObject { ["control_behavior"] = new JsonObject {
+                        ["circuit_enabled"] = true,
+                        ["circuit_condition"] = new JsonObject { ["first_signal"] = new JsonObject { ["name"] = w.Name }, ["constant"] = limits[w], ["comparator"] = "<" }
+                    } }));
+                    gates[w] = gate;
+                    counting = meter;
+                }
+                if(counting-- > 0) site.Result.Wires.Add(new LayoutWire(entities.Count - 1, redWire, entities.Count, redWire));
+                entities.Add(LayoutTools.Single(parts.Belt, new Tile(x, y), Dir.South, counting < 0 ? null : new JsonObject {
+                    ["control_behavior"] = new JsonObject { ["circuit_read_hand_contents"] = true, ["circuit_contents_read_mode"] = 1 }
+                }));
+            }
+            site.Rings.Add(new Ring(t, new Tile(x, top), new Tile(x, bottom + 1), gates));
+            x += ringPitch;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Wie viele Stueck jeder Ware auf <see cref="meter"/> Belts liegen sollen: genug fuer alle Maschinen am Ring und so viel
+    /// Reserve wie moeglich, aber nie so dicht, dass er stockt.
+    /// </summary>
+    private Dictionary<LayoutWare, int> limitsFor(BeltLine line, int machines) {
+        Dictionary<LayoutWare, int> limits = new Dictionary<LayoutWare, int>();
+        foreach(IGrouping<int, KeyValuePair<LayoutWare, int>> lane in line.Lanes().GroupBy(l => l.Value)) {
+            for(double reserve = 2.5; reserve > 1.1; reserve -= 0.05) {
+                foreach(LayoutWare w in lane.Select(l => l.Key)) {
+                    limits[w] = (int)Math.Ceiling(w.PerMachine * machines / (parts.BeltPerSecond / 8) * meter * reserve);
+                }
+                if(lane.Sum(l => limits[l.Key]) <= meter * 4 * 0.75) break;
+            }
+        }
+        return limits;
+    }
+
     private static string keyOf(Trunk t) => $"{(t.Line.Output ? "deliver" : "line")}:{t.Line.Name}#{t.Index}";
 
     private static string spillKey(LayoutWare w, int index) => $"spill:{w.Name}#{index}";
@@ -708,6 +811,13 @@ internal sealed class DenseLayouter {
             return true;
         }
 
+        // Wo der Rueckweg einer Schlange den Gang verlaesst.
+        Crossing backOf(End e) {
+            int dir = Dir.Opposite(e.Belt.Dir);
+            Tile from = new Tile(e.Belt.Back!.Value.X + e.Band.Edge, e.Band.Top + e.Band.Aisles[e.Aisle].Top + e.Belt.Back.Value.Y);
+            return new Crossing(from.Step(dir), dir);
+        }
+
         foreach(Trunk t in flow.Trunks) {
             Net net = site.Net(keyOf(t), t.Line.Output ? NetKind.BeltMerge : NetKind.BeltFan);
             double each = t.Line.Wares[0].PerMachine;
@@ -717,11 +827,8 @@ internal sealed class DenseLayouter {
                 if(t.Line.Snake && end != t.Ends[0]) {
                     // Der Rueckweg des vorigen Gangs ist der Hinweg des naechsten.
                     int number = t.Ends.IndexOf(end);
-                    End before = t.Ends[number - 1];
                     Net step = site.Net($"{keyOf(t)}~{number}", NetKind.BeltFan);
-                    int back = Dir.Opposite(before.Belt.Dir);
-                    Tile from = new Tile(before.Belt.Back!.Value.X + before.Band.Edge, before.Band.Top + before.Band.Aisles[before.Aisle].Top + before.Belt.Back.Value.Y);
-                    step.Sources.Add(new Crossing(from.Step(back), back));
+                    step.Sources.Add(backOf(t.Ends[number - 1]));
                     step.Goals.Add(BeltGoal.Into(at, dir));
                     continue;
                 }
@@ -782,6 +889,17 @@ internal sealed class DenseLayouter {
                 Net f = site.Net($"feed:{w.Name}#{t.StopOf[w]}", NetKind.BeltFan);
                 if(f.Sources.Count == 0) f.Sources.Add(origin(w, t));
                 return f;
+            }
+            if(t.Line.Loop) {
+                Ring ring = site.Rings.First(r => r.Trunk == t);
+                net.Sources.Add(new Crossing(ring.Out, Dir.South));
+                foreach((LayoutWare w, Crossing gate) in ring.Gates) feed(w).Goals.Add(BeltGoal.Into(gate.At, gate.Dir));
+                // Der Rueckweg aus dem letzten Gang schliesst den Kreis.
+                End last = t.Ends[^1];
+                Net close = site.Net($"{keyOf(t)}~{t.Ends.Count}", NetKind.BeltFan);
+                close.Sources.Add(backOf(last));
+                close.Goals.Add(BeltGoal.Into(ring.In, Dir.South));
+                continue;
             }
             if(t.Line.Wares.Count == 1) {
                 feed(t.Line.Wares[0]).Goals.AddRange(net.Goals);

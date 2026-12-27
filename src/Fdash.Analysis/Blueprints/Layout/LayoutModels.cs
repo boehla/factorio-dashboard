@@ -174,6 +174,8 @@ internal sealed class LayoutResult {
     public List<Tile> Lamps { get; } = new List<Tile>();
     /// <summary>Reihen mal Maschinen je Reihe, fuer die Anzeige.</summary>
     public int Rows { get; init; }
+    /// <summary>Belts, auf denen die Zutaten gemischt im Kreis fahren.</summary>
+    public int Rings { get; init; }
     /// <summary>Maschinen des Hauptrezepts.</summary>
     public int Machines { get; init; }
     public string Variant { get; init; } = "";

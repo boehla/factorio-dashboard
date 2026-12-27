@@ -59,6 +59,8 @@ public sealed class BlockProduction {
     public int? Fits { get; set; }
     public List<WareFlow> Flows { get; init; } = new List<WareFlow>();
     public int Rows { get; set; }
+    /// <summary>Belts, auf denen mehr Zutaten, als an eine Maschine Belts passen, gemischt im Kreis fahren.</summary>
+    public int Rings { get; set; }
     /// <summary>Groesse des Blocks in Zellen.</summary>
     public int CellsWide { get; set; } = 1;
     public int CellsHigh { get; set; } = 1;
@@ -192,6 +194,7 @@ internal sealed class ProductionBlock {
     /// <summary>Uebernimmt Anordnung und tatsaechliche Maschinenzahl in den Plan.</summary>
     private void describe() {
         Plan.Rows = Result!.Rows;
+        Plan.Rings = Result.Rings;
         Plan.Variant = Result.Variant;
         double scale = (double)Result.Machines / Plan.Machines;
         Plan.Machines = Result.Machines;
