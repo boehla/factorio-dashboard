@@ -5,6 +5,7 @@ using Fdash.Core;
 using Fdash.Rcon;
 using Fdash.Storage;
 using Fdash.Api;
+using Fdash.Api.BlockTest;
 
 WebApplicationOptions webOpts = new() {
     ContentRootPath = AppContext.BaseDirectory,
@@ -24,6 +25,7 @@ builder.Services.Configure<CollectorOptions>(builder.Configuration.GetSection("C
 builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection("Storage"));
 builder.Services.Configure<IconOptions>(builder.Configuration.GetSection("Icons"));
 builder.Services.Configure<McpOptions>(builder.Configuration.GetSection("Mcp"));
+builder.Services.Configure<BlockTestOptions>(builder.Configuration.GetSection("BlockTest"));
 
 // --- Infrastruktur ---
 builder.Services.AddSingleton(sp => {
@@ -63,6 +65,8 @@ builder.Services.AddSingleton<IDerivedJob, ProblemsDerivedJob>();
 builder.Services.AddSingleton<SupplyChainService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SupplyChainService>());
 builder.Services.AddSingleton<ProductionPlanner>();
+builder.Services.AddSingleton<BlockTestService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<BlockTestService>());
 
 // --- Hosted Services ---
 builder.Services.AddHostedService<CollectorService>();
@@ -250,6 +254,26 @@ app.MapPost("/api/supply-chain/blueprint/send", async (HttpRequest req, SupplyCh
     } catch(ArgumentException) {
         return Results.BadRequest("invalid player name");
     }
+});
+
+// Der Block aus der Vorschau, aufgebaut und gemessen in einer eigenen Factorio-Instanz.
+app.MapGet("/api/supply-chain/blueprint/test", (BlockTestService test) =>
+    Results.Json(new { unavailable = test.Unavailable, status = test.Status }));
+
+app.MapPost("/api/supply-chain/blueprint/test", async (HttpRequest req, SupplyChainService sc, BlockTestService test, CancellationToken ct) => {
+    BlueprintRequest? body = await req.ReadFromJsonAsync<BlueprintRequest>();
+    if(body == null || string.IsNullOrWhiteSpace(body.Recipe)) return Results.BadRequest("recipe required");
+    if(test.Unavailable != null) return Results.Json(new { unavailable = test.Unavailable, status = test.Status });
+    StationBlockPlan? plan = await sc.BlueprintAsync(body.Surface ?? "nauvis", body.Recipe, body.Item, body.Options, true, ct);
+    if(plan == null) return Results.NotFound();
+    if(plan.Blueprint == null || plan.Production is not { Ok: true }) return Results.BadRequest("only a block with machines can be tested");
+    bool started = test.TryStart(plan, sc.ResearchedTechnologies);
+    return Results.Json(new { busy = !started, status = test.Status });
+});
+
+app.MapDelete("/api/supply-chain/blueprint/test", async (BlockTestService test) => {
+    await test.CancelAsync();
+    return Results.Json(new { status = test.Status });
 });
 
 app.MapGet("/api/supply-chain/locomotive-fuel", async (string? surface, SupplyChainService sc) =>

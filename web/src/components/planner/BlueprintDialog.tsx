@@ -4,6 +4,7 @@ import { siWatts } from "../../lib/format";
 import { copyText, count, perMin, plannerApi, useStored } from "../../lib/planner";
 import { ItemIcon } from "../ItemIcon";
 import { RichText } from "../RichText";
+import { BlockTestPanel, testUnavailable, useBlockTest } from "./BlockTest";
 import { BlueprintPreview } from "./BlueprintPreview";
 import { Popover } from "./Popover";
 
@@ -179,6 +180,7 @@ function BlueprintDialog({ anchor, surface, item, recipes, onClose }:
   const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const [players, setPlayers] = useState<string[]>([]);
+  const test = useBlockTest();
 
   const cells = SIZES.find(s => `${s.wide}x${s.high}` === size) ?? SIZES[0];
   const request: BlueprintRequest = {
@@ -236,6 +238,15 @@ function BlueprintDialog({ anchor, surface, item, recipes, onClose }:
       setMessage({ text: "Das Dashboard antwortet nicht.", ok: false });
     }
     setBusy(false);
+  };
+
+  const startTest = async () => {
+    setMessage(null);
+    try {
+      await test.start(request);
+    } catch {
+      setMessage({ text: "Der Test konnte nicht gestartet werden.", ok: false });
+    }
   };
 
   const used = plan?.stations.reduce((n, s) => n + (s.included ? s.stops : 0), 0) ?? 0;
@@ -395,6 +406,12 @@ function BlueprintDialog({ anchor, surface, item, recipes, onClose }:
           title="Legt dir den Blueprint im Spiel in die Hand">In die Hand</button>
         <button className={button} disabled={blocked} onClick={() => send("library")}
           title="Schreibt ihn unter „Game blueprints“ in den Eintrag „Dashboard“">In die Bibliothek</button>
+        {full && test.answer && (
+          <button className={button} disabled={blocked || !production?.ok || test.running || !!testUnavailable(test.answer)} onClick={startTest}
+            title={testUnavailable(test.answer) ?? "Baut den Block in einer eigenen Factorio-Instanz auf und misst ihn. Dein Spielstand bleibt unberührt."}>
+            Testen
+          </button>
+        )}
         {players.length > 0 && (
           <span className="flex flex-wrap items-center gap-1.5">
             Für wen?
@@ -403,6 +420,7 @@ function BlueprintDialog({ anchor, surface, item, recipes, onClose }:
         )}
       </div>
       {message && <div role="status" className={`mt-2 ${message.ok ? "text-ok" : "text-warn"}`}>{message.text}</div>}
+      <BlockTestPanel answer={test.answer} blueprintId={busy ? null : plan?.blueprintId ?? null} onCancel={() => { test.cancel().catch(() => { }); }} />
     </Popover>
   );
 }

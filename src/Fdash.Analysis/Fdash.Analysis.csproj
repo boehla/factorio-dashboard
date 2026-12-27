@@ -9,6 +9,9 @@
     <EmbeddedResource Include="Blueprints\station-block.json" LogicalName="station-block.json" />
     <!-- Verbrenner, Entlueftung und Schluckloch, siehe DrainCatalog. -->
     <EmbeddedResource Include="Blueprints\drain-modules.json" LogicalName="drain-modules.json" />
+    <!-- Szenario und Gleisring fuer den Testlauf, siehe BlockTestJob. -->
+    <EmbeddedResource Include="Blueprints\Testing\block-test.lua" LogicalName="block-test.lua" />
+    <EmbeddedResource Include="Blueprints\Testing\test-ring.json" LogicalName="test-ring.json" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Fdash.Tests" />

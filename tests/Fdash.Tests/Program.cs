@@ -2,7 +2,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fdash.Analysis;
 using Fdash.Analysis.Blueprints;
+using Fdash.Analysis.Blueprints.Testing;
 using Fdash.Api;
+using Fdash.Api.BlockTest;
 using Fdash.Api.Mcp;
 using Fdash.Collector;
 using Fdash.Core;
@@ -1367,6 +1369,89 @@ Check("block: a station that names the right temperature beats the plain name",
 Check("blueprint: the roboport is clear of the poles for every kind of lowest station", new[] { "~steam", "coal" }.All(w =>
     BlueprintOf(blockPlanner.Plan(BpRecipe("low", new[] { "gear" }, w), null, new StationBlockOptions { Trains = false })) is JsonObject low
     && EntitiesOf(low, "medium-electric-pole").All(p => !TilesOf(EntitiesOf(low, "py-ze")[0]).Contains(TilesOf(p)[0]))));
+
+// --------------------------------------------------------------------------
+// Testlauf: Auftrag, Auswertung und vor allem das Aufraeumen. Factorio selbst
+// braucht es dafuer nicht.
+// --------------------------------------------------------------------------
+StationBlockPlan tested = blockPlanner.Plan(simple, null, new StationBlockOptions { Machines = 2 });
+double craftsPerMin = tested.Production!.Buildings.First(b => b.Name == tested.Production.Building).CraftsPerMin * tested.Production.Load;
+BlockTestReport Measured(string phase, double[] crafts, double delivered, double stored, string problems = "{}") => BlockTestReport.Read(tested, JsonDocument.Parse(JsonSerializer.Serialize(new {
+    phase, minutes = 4, totalMinutes = 9,
+    machines = crafts.Select(c => new {
+        name = "plant", main = true, x = 1, y = 2, crafts = c * craftsPerMin * 4, samples = 100, last = c > 0 ? "working" : "no_ingredients",
+        status = new Dictionary<string, int> { ["working"] = 40, ["item_ingredient_shortage"] = 60 }, missing = new Dictionary<string, int> { ["steel"] = 55 }
+    }),
+    stations = new[] { new { item = "gear", type = "item", role = "deliver", amount = delivered } }, stock = new Dictionary<string, double> { ["gear"] = stored }
+}).Replace("\"machines\"", $"\"problems\":{problems},\"machines\"")).RootElement);
+double gears = tested.Production.Flows.First(f => f.Item == "gear" && f.Role == BlockStation.Deliver).PerMin * 4;
+Check("block test: a block that does what was planned is fine", Measured("done", new[] { 1.0, 1.0 }, gears, 0) is { Verdict: "ok", Machines: 2, Working: 2, Causes.Count: 0 } asPlanned
+    && Math.Abs(asPlanned.Load - 1) < 1e-9 && Math.Abs(asPlanned.Outputs[0].Actual - asPlanned.Outputs[0].Planned!.Value) < 1e-9);
+Check("block test: slow machines are grouped with what they wait for", Measured("done", new[] { 0.4, 0.4 }, gears * 0.4, 0) is { Verdict: "slow", Working: 2 } slowBlock
+    && slowBlock.Causes is [{ Count: 2, Status: "item_ingredient_shortage", Missing: ["steel"] }]);
+Check("block test: full speed with too little product is not fine", Measured("done", new[] { 1.0, 1.0 }, gears * 0.5, 0) is { Verdict: "slow", Outputs: [{ Short: true }] });
+Check("block test: standing machines are not called slow", Measured("done", new[] { 0.0, 0.0 }, 0, 0).Working == 0);
+Check("block test: goods that never reach the station are a problem", Measured("done", new[] { 1.0, 1.0 }, 0, gears) is { Verdict: "problems", Problems: [{ Code: "not_delivered", Name: "gear" }] });
+Check("block test: the same problem is listed once with its number", Measured("done", new[] { 1.0, 1.0 }, gears, 0,
+    """[{"code":"unbuilt","name":"pipe","x":1,"y":1},{"code":"unbuilt","name":"pipe","x":2,"y":1}]""").Problems is [{ Code: "unbuilt", Name: "pipe", Count: 2 }]);
+Check("block test: a station name cannot break out of the Lua string", BlockTestJob.LuaString("a]=]b]==]") is string literal && literal.StartsWith("[===[") && literal.EndsWith("]===]"));
+Check("block test: a plan without machines is refused", ((Func<bool>)(() => {
+    try { _ = new BlockTestJob(blockPlanner.Plan(simple, null, new StationBlockOptions()), null); return false; } catch(ArgumentException) { return true; }
+}))());
+
+string labRoot = Path.Combine(Path.GetTempPath(), "fdash-test-" + Guid.NewGuid().ToString("N")), realRoot = FactorioSandbox.Root;
+try {
+    FactorioSandbox.Root = Path.Combine(labRoot, "runs");
+    string game = Path.Combine(labRoot, "game", "bin", "x64", "factorio.exe"), modsSource = Path.Combine(labRoot, "mods");
+    Directory.CreateDirectory(Path.GetDirectoryName(game)!);
+    Directory.CreateDirectory(Path.Combine(modsSource, "unpacked", "scripts"));
+    File.WriteAllText(Path.Combine(modsSource, "big_1.0.0.zip"), "mod");
+    File.WriteAllText(Path.Combine(modsSource, "locked_1.0.0.zip"), "mod");
+    File.SetAttributes(Path.Combine(modsSource, "locked_1.0.0.zip"), FileAttributes.ReadOnly);
+    File.WriteAllText(Path.Combine(modsSource, "unpacked", "info.json"), "{}");
+    File.WriteAllText(Path.Combine(modsSource, "unpacked", "scripts", "a.lua"), "");
+    File.WriteAllText(Path.Combine(modsSource, "mod-list.json"), """{"mods":[{"name":"base","enabled":true},{"name":"fdash-exporter","enabled":true}]}""");
+    string listBefore = File.ReadAllText(Path.Combine(modsSource, "mod-list.json"));
+    FactorioSandbox box = new FactorioSandbox(game, modsSource);
+    new BlockTestJob(tested, null).WriteTo(box.ScenarioFolder);
+    string boxMods = Path.Combine(box.Folder, "mods");
+    Check("block test: the instance gets the mods, its scenario and no exporter", File.Exists(Path.Combine(boxMods, "big_1.0.0.zip")) && File.Exists(Path.Combine(boxMods, "unpacked", "scripts", "a.lua"))
+        && File.Exists(Path.Combine(box.ScenarioFolder, "control.lua")) && File.Exists(Path.Combine(box.ScenarioFolder, "job.lua"))
+        && JsonNode.Parse(File.ReadAllText(Path.Combine(boxMods, "mod-list.json")))!["mods"]!.AsArray().Any(m => (string?)m!["name"] == "fdash-exporter" && !(bool)m["enabled"]!));
+    box.Dispose();
+    Check("block test: nothing is left of the instance, the mods stay as they were", box.Clean && !Directory.Exists(FactorioSandbox.Root)
+        && File.ReadAllText(Path.Combine(modsSource, "big_1.0.0.zip")) == "mod" && File.ReadAllText(Path.Combine(modsSource, "mod-list.json")) == listBefore
+        && (File.GetAttributes(Path.Combine(modsSource, "locked_1.0.0.zip")) & FileAttributes.ReadOnly) != 0);
+
+    // Ein abgestuerztes Dashboard: sein Prozess fehlt, sein Ordner liegt noch da.
+    string left = Path.Combine(FactorioSandbox.Root, "left"), foreign = Path.Combine(FactorioSandbox.Root, "foreign");
+    Directory.CreateDirectory(Path.Combine(left, "write"));
+    File.WriteAllText(Path.Combine(left, "owner.json"), """{"Dashboard":{"Pid":2147483000,"Started":1},"Factorio":{"Pid":2147483001,"Started":1}}""");
+    // Eine wiederverwendete Prozessnummer darf nicht als das alte Dashboard durchgehen, und schon gar nicht beendet werden.
+    string reused = Path.Combine(FactorioSandbox.Root, "reused");
+    Directory.CreateDirectory(reused);
+    string self = JsonSerializer.Serialize(new { Pid = Environment.ProcessId, Started = 1 });
+    File.WriteAllText(Path.Combine(reused, "owner.json"), "{\"Dashboard\":" + self + ",\"Factorio\":" + self + "}");
+    Directory.CreateDirectory(foreign);
+    Check("block test: folders of a dead dashboard are removed, a fresh one without a note is left alone",
+        FactorioSandbox.Sweep(NullLogger.Instance) == 2 && !Directory.Exists(left) && !Directory.Exists(reused) && Directory.Exists(foreign));
+
+    // Ein Prozess, der nur wartet, spielt erst das fremde Dashboard und dann die uebrig gebliebene Instanz.
+    using(System.Diagnostics.Process waiting = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            OperatingSystem.IsWindows() ? "ping" : "sleep", OperatingSystem.IsWindows() ? "-n 60 127.0.0.1" : "60") { RedirectStandardOutput = true, UseShellExecute = false })!) {
+        string mark = JsonSerializer.Serialize(new { Pid = waiting.Id, Started = waiting.StartTime.ToUniversalTime().Ticks }), dead = """{"Pid":2147483000,"Started":1}""";
+        Directory.CreateDirectory(left);
+        File.WriteAllText(Path.Combine(left, "owner.json"), "{\"Dashboard\":" + mark + ",\"Factorio\":" + dead + "}");
+        Check("block test: the test of another running dashboard is left alone", FactorioSandbox.Sweep(NullLogger.Instance) == 0 && Directory.Exists(left) && !waiting.HasExited);
+        File.WriteAllText(Path.Combine(left, "owner.json"), "{\"Dashboard\":" + dead + ",\"Factorio\":" + mark + "}");
+        Check("block test: an instance whose dashboard died is stopped", FactorioSandbox.Sweep(NullLogger.Instance) == 1 && !Directory.Exists(left) && waiting.WaitForExit(5000));
+        if(!waiting.HasExited) waiting.Kill();
+    }
+} finally {
+    FactorioSandbox.Root = realRoot;
+    foreach(string f in Directory.GetFiles(labRoot, "*", SearchOption.AllDirectories)) File.SetAttributes(f, FileAttributes.Normal);
+    Directory.Delete(labRoot, true);
+}
 
 Console.WriteLine($"\n{(failures == 0 ? "ALL PASSED" : failures + " FAILED")}");
 return failures;

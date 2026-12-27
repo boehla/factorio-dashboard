@@ -73,4 +73,7 @@ public sealed class StationBlockPlan {
     public int Trains { get; set; }
     public int Entities { get; set; }
     public string? Blueprint { get; set; }
+    /// <summary>Kennung des fertigen Strings: Daran erkennt die Oberflaeche, ob ein Testlauf zu genau diesem Block gehoert.</summary>
+    public string? BlueprintId => Blueprint == null ? null
+        : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Blueprint)))[..16];
 }

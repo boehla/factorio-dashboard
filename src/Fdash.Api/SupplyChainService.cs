@@ -499,6 +499,9 @@ public sealed class SupplyChainService : IHostedService {
         }
     }
 
+    /// <summary>Forschungsstand des Saves, null solange der Mod noch keinen gemeldet hat.</summary>
+    public IReadOnlySet<string>? ResearchedTechnologies => ledger.Researched(view.SaveId);
+
     private async Task<StationBlockPlan> planBlueprintAsync(string surface, RecipeProto recipe, string? item, StationBlockOptions options,
             CancellationToken cancel) {
         Dictionary<string, int> stations = new Dictionary<string, int>(StringComparer.Ordinal);

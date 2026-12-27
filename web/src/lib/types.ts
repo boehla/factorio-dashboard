@@ -197,6 +197,64 @@ export interface StationBlockPlan {
   trains: number;
   entities: number;
   blueprint: string | null;
+  /** Kennung des Strings, damit ein Testlauf zu genau diesem Block gehört. */
+  blueprintId: string | null;
+}
+
+export interface BlockTestFlow {
+  item: string;
+  type: string;
+  planned: number | null;
+  /** Verbraucht oder hergestellt, ohne das Füllen der Puffer. */
+  actual: number;
+  /** An den Stationen aus- oder eingeladen. */
+  moved: number;
+  /** Von diesem Produkt entsteht deutlich weniger als geplant. */
+  short: boolean;
+}
+
+export interface BlockTestReport {
+  verdict: "ok" | "filling" | "slow" | "idle" | "problems";
+  phase: "warmup" | "measure" | "done";
+  minutes: number;
+  totalMinutes: number;
+  machines: number;
+  working: number;
+  workingNow: number;
+  /** Leistung gegen den Plan, 1 = wie berechnet. */
+  load: number;
+  siteMachines: number;
+  siteWorking: number;
+  causes: { count: number; load: number; status: string; share: number; missing: string[]; x: number; y: number }[];
+  inputs: BlockTestFlow[];
+  outputs: BlockTestFlow[];
+  /** Selbst hergestellte Zutaten, von denen der Block noch Vorrat anlegt. */
+  filling: string[];
+  problems: { code: string; name: string; detail: string; count: number; x: number | null; y: number | null }[];
+}
+
+/** Aufbau und Messung eines Blocks in einer eigenen Factorio-Instanz. */
+export interface BlockTestStatus {
+  blueprintId: string;
+  label: string;
+  state: "loading" | "running" | "done" | "cancelled" | "failed";
+  error: "timeout" | "crashed" | "error" | null;
+  output: string | null;
+  seconds: number;
+  limitSeconds: number;
+  measureMinutes: number;
+  /** Zeitlimit erreicht, der Bericht ist nur ein Zwischenstand. */
+  cutShort: boolean;
+  cleanedUp: boolean;
+  report: BlockTestReport | null;
+}
+
+export interface BlockTestAnswer {
+  /** Warum es hier keinen Test gibt. */
+  unavailable?: "disabled" | "no_factorio" | "no_mods" | null;
+  /** Es läuft schon ein anderer Test. */
+  busy?: boolean;
+  status: BlockTestStatus | null;
 }
 
 export interface BlueprintRequest {

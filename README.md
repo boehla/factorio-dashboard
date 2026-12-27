@@ -35,6 +35,13 @@ be made inside the block when they need nothing from outside: water from pumps, 
 water, and feedback loops such as seedlings grown from the product. Recipes with more ingredients than belts fit beside a
 machine, such as science packs, get a circular belt that carries all of them evenly mixed.
 
+The **Testen** button builds the block for real, in a separate Factorio instance with your mods, and reports how many
+machines work and what goes in and out per minute. Your save and server are not touched. A Pyanodons block takes about a
+minute, most of it loading mods. The instance is closed as soon as the result is in, after 5 minutes at the latest, and
+together with the dashboard if that is closed. It needs Factorio on the same machine as the dashboard; the paths come
+from the `Icons` section unless you set `BlockTest:FactorioPath` and `BlockTest:ModsPath`. Trains do not run in the
+test: wagons stand at the stations and are filled and emptied by script. T.U.R.D. choices are not applied either.
+
 Machine status grouped by bottleneck, ore patches with remaining lifetime, and the train network:
 
 | Machines | Resources | Trains |
