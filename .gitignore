@@ -39,3 +39,7 @@ mod/dist/
 @eaDir/
 .DS_Store
 Thumbs.db
+
+# --------------------------------------------------- Lokale MCP-Adresse
+# Vorlage: .mcp.example.json
+.mcp.json

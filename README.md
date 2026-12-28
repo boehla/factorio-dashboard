@@ -193,6 +193,9 @@ factory instead of you reading panels. It runs inside the same process, as Strea
 claude mcp add --transport http fdash http://localhost:5000/mcp
 ```
 
+Or copy `.mcp.example.json` to `.mcp.json` and adjust the address if the dashboard runs on another
+machine. `.mcp.json` is ignored by git, so your own address stays local.
+
 Reading costs the game nothing. The tools read the snapshot bus and the SQLite series the
 collector has already filled — no RCON round trip, no tick spent per question.
 
