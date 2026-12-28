@@ -48,6 +48,7 @@ builder.Services.AddSingleton<PrototypeExporter>();
 builder.Services.AddSingleton<StallDetector>();
 builder.Services.AddSingleton<AutoResearchService>();
 builder.Services.AddSingleton<IconService>();
+builder.Services.AddSingleton<GameNames>();
 
 // --- Analyse (Fdash.Analysis) ---
 // Reihenfolge der IDerivedJob-Registrierung ist die Ausfuehrungsreihenfolge:
@@ -56,14 +57,17 @@ builder.Services.AddSingleton<SnapshotView>();
 builder.Services.AddSingleton<TrendCalculator>();
 builder.Services.AddSingleton<TrainWatcher>();
 builder.Services.AddSingleton<TechLedger>();
+builder.Services.AddSingleton<BottleneckAnalyzer>();
 builder.Services.AddSingleton<ProblemAnalyzer>();
 builder.Services.AddSingleton<IDerivedJob, TechLedgerJob>();
 builder.Services.AddSingleton<IDerivedJob, TrainDerivedJob>();
+builder.Services.AddSingleton<IDerivedJob, BottleneckDerivedJob>();
 builder.Services.AddSingleton<IDerivedJob, ProblemsDerivedJob>();
 
 // --- Supply Chain Planner ---
 builder.Services.AddSingleton<SupplyChainService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SupplyChainService>());
+builder.Services.AddSingleton<SavedBlueprints>();
 builder.Services.AddSingleton<ProductionPlanner>();
 builder.Services.AddSingleton<BlockTestService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<BlockTestService>());
@@ -106,7 +110,8 @@ app.MapHub<DashboardHub>("/hub");
 if(mcpOptions.Enabled) app.MapMcp("/mcp");
 
 // --- REST (Plan §7) ---
-app.MapGet("/api/snapshots", (ISnapshotBus bus) => Results.Json(bus.All()));
+app.MapGet("/api/snapshots", (ISnapshotBus bus) =>
+    Results.Json(bus.All().Where(kv => !SnapshotRelay.ServerOnly(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value)));
 
 app.MapGet("/api/snapshots/{job}", (string job, ISnapshotBus bus) => {
     Snapshot? s = bus.Latest(job);
@@ -132,11 +137,56 @@ app.MapPost("/api/research/toggle", (bool enabled, AutoResearchService ar) => {
     return Results.Json(new { enabled = ar.Enabled });
 });
 
+// Eine bestimmte Forschung aus dem Planner starten oder hinten an die Warteschlange haengen.
+// Der Mod meldet die Warteschlange nur ab und zu; bis dahin gilt, was das Spiel beim letzten Einreihen geantwortet hat.
+(long At, List<string?> Queue) answered = (0, new List<string?>());
+app.MapGet("/api/research/queue", (SnapshotView view, IGameControl game, string? surface) => {
+    JobPayload? state = view.Get("research_state", surface ?? view.PrimarySurface);
+    (long at, List<string?> queue) = answered;
+    if(state != null && state.Ts > at) queue = Json.Array(state.Data, "queue").Select(q => q.GetString()).ToList();
+    return Results.Json(new { canWrite = game.Available, queue });
+});
+app.MapPost("/api/research/start", async (HttpRequest req, IGameControl game, CancellationToken ct) => {
+    StartResearchRequest? body = await req.ReadFromJsonAsync<StartResearchRequest>();
+    if(body == null || string.IsNullOrWhiteSpace(body.Tech)) return Results.BadRequest("tech required");
+    if(!game.Available) return Results.Json(new { result = "rejected", reason = "no_rcon" });
+    try {
+        string answer = await game.QueueResearchAsync(body.Tech, ct);
+        if(answer.StartsWith('{')) {
+            System.Text.Json.JsonElement reply = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(answer);
+            answered = (DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Json.Array(reply, "queue").Select(q => q.GetString()).ToList());
+            return Results.Content(answer, "application/json");
+        }
+        // Ein Mod vor 0.7.0 kann nur eine leere Warteschlange fuellen.
+        answer = await game.SetResearchAsync(body.Tech, ct);
+        return answer.StartsWith('{') ? Results.Content(answer, "application/json") : Results.Json(new { result = "rejected", reason = "mod_too_old" });
+    } catch(Exception ex) when(ex is RconException or IOException or System.Net.Sockets.SocketException) {
+        app.Logger.LogWarning(ex, "Starting a research from the planner failed");
+        return Results.Json(new { result = "rejected", reason = "game_offline" });
+    } catch(ArgumentException) {
+        return Results.BadRequest("invalid technology name");
+    }
+});
+
 // Item-Icons aus Base-Data + Mod-Zips (Plan §10.6, F12)
 app.MapGet("/api/icon/{name}", (string name, IconService icons, PrototypeExporter proto) => {
     byte[]? png = icons.GetIcon(name, proto.IconStems);
     if(png == null || png.Length == 0) return Results.NotFound();
     return Results.File(png, "image/png");
+});
+
+// Namen aus dem Spiel zu den internen Namen. Was fehlt, zeigt das Frontend mit dem internen Namen.
+app.MapGet("/api/names", (GameNames names, PrototypeExporter proto) => {
+    Dictionary<string, string> named(IEnumerable<string> ids, Func<string, string?> name) =>
+        ids.Distinct().Select(i => (Id: i, Name: name(i))).Where(n => n.Name != null && n.Name != n.Id).ToDictionary(n => n.Id, n => n.Name!);
+    return Results.Json(new {
+        ready = proto.Loaded,
+        language = names.Language,
+        items = named(proto.Items.Keys.Concat(proto.FluidNames).Concat(proto.Recipes.Values.SelectMany(r => r.Ingredients.Concat(r.Products)).Select(i => i.Name)), names.Item),
+        buildings = named(proto.Crafters.Select(c => c.Name), names.Building),
+        recipes = named(proto.Recipes.Keys, r => names.Recipe(r, proto.Recipes[r].MainProduct ?? (proto.Recipes[r].Products.Count == 1 ? proto.Recipes[r].Products[0].Name : null))),
+        technologies = named(proto.Technologies.Keys, names.Technology)
+    });
 });
 
 // Statische Rezept-Struktur fuer den Item-Abhaengigkeitsgraphen (pro Save konstant).
@@ -239,12 +289,14 @@ app.MapPost("/api/supply-chain/blueprint/send", async (HttpRequest req, SupplyCh
     }
     StationBlockPlan? plan = await sc.BlueprintAsync(body.Surface ?? "nauvis", body.Recipe, body.Item, body.Options, true, ct);
     if(plan == null) return Results.NotFound();
-    if(plan.Blueprint == null) return Results.Json(new { result = "rejected", reason = plan.Error });
+    string? blueprint = body.Stage switch { null => plan.Blueprint, "starter" => plan.Starter?.Blueprint, "expansion" => plan.Expansion, _ => null };
+    return blueprint == null ? Results.Json(new { result = "rejected", reason = plan.Error ?? "no_stage" }) : await sendToGame(blueprint, body.Target, body.Player, game, ct);
+});
+
+async Task<IResult> sendToGame(string blueprint, string target, string? player, IGameControl game, CancellationToken ct) {
     if(!game.Available) return Results.Json(new { result = "rejected", reason = "no_rcon" });
     try {
-        string answer = body.Target == "library"
-            ? await game.StoreBlueprintAsync(plan.Blueprint, ct)
-            : await game.GiveBlueprintAsync(plan.Blueprint, body.Player, ct);
+        string answer = target == "library" ? await game.StoreBlueprintAsync(blueprint, ct) : await game.GiveBlueprintAsync(blueprint, player, ct);
         // Ein aelterer Mod kennt die Funktion nicht; dann kommt eine Lua-Fehlermeldung zurueck.
         if(!answer.StartsWith('{')) return Results.Json(new { result = "rejected", reason = "mod_too_old" });
         return Results.Content(answer, "application/json");
@@ -254,6 +306,48 @@ app.MapPost("/api/supply-chain/blueprint/send", async (HttpRequest req, SupplyCh
     } catch(ArgumentException) {
         return Results.BadRequest("invalid player name");
     }
+}
+
+// Gemerkte Blueprints: gemeldete Faelle und der ganze Block zu einem Teilausbau.
+app.MapGet("/api/supply-chain/blueprint/saved", async (string? kind, SavedBlueprints saved) => Results.Json(await saved.ListAsync(kind)));
+
+app.MapGet("/api/supply-chain/blueprint/saved/{id:int}", async (int id, SavedBlueprints saved) =>
+    await saved.GetAsync(id) is SavedBlueprintDetails found ? Results.Json(found) : Results.NotFound());
+
+app.MapPost("/api/supply-chain/blueprint/saved", async (HttpRequest req, SupplyChainService sc, SavedBlueprints saved, CancellationToken ct) => {
+    BlueprintRequest? body = await req.ReadFromJsonAsync<BlueprintRequest>();
+    if(body == null || string.IsNullOrWhiteSpace(body.Recipe) || body.Kind is not (SavedBlueprints.Report or SavedBlueprints.Expansion) || body.Note?.Length > 2000) {
+        return Results.BadRequest("recipe and kind (report | expansion) required, note up to 2000 characters");
+    }
+    string surface = body.Surface ?? "nauvis";
+    StationBlockOptions options = body.Options;
+    StationBlockPlan? plan = await sc.BlueprintAsync(surface, body.Recipe, body.Item, options, true, ct);
+    if(plan == null) return Results.NotFound();
+    if(body.Kind == SavedBlueprints.Expansion) {
+        return plan.Starter == null ? Results.BadRequest("this block has no smaller first stage") : Results.Json(new { id = await saved.AddExpansionAsync(surface, plan) });
+    }
+    HashSet<string> wares = plan.Stations.Select(s => s.Key).ToHashSet();
+    options.Remembered = (await sc.GetChoicesAsync(surface)).Where(c => wares.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value);
+    return Results.Json(new { id = await saved.AddReportAsync(surface, plan, body, options, body.Initial, body.Note?.Trim() ?? "") });
+});
+
+app.MapDelete("/api/supply-chain/blueprint/saved/{id:int}", async (int id, SavedBlueprints saved) =>
+    await saved.DeleteAsync(id) ? Results.Ok() : Results.NotFound());
+
+app.MapPost("/api/supply-chain/blueprint/saved/{id:int}/send", async (int id, HttpRequest req, SavedBlueprints saved, IGameControl game, CancellationToken ct) => {
+    BlueprintRequest? body = await req.ReadFromJsonAsync<BlueprintRequest>();
+    if(body?.Target is not ("hand" or "library")) return Results.BadRequest("target (hand | library) required");
+    SavedBlueprintDetails? found = await saved.GetAsync(id);
+    return found?.Blueprint == null ? Results.NotFound() : await sendToGame(found.Blueprint, body.Target, body.Player, game, ct);
+});
+
+// Eine Meldung noch einmal rechnen, um zu sehen, ob der Generator sie inzwischen besser loest.
+app.MapPost("/api/supply-chain/blueprint/saved/{id:int}/replan", async (int id, SavedBlueprints saved, SupplyChainService sc, CancellationToken ct) => {
+    SavedBlueprintDetails? found = await saved.GetAsync(id);
+    if(found?.Details is not System.Text.Json.JsonElement details) return Results.NotFound();
+    StationBlockOptions options = System.Text.Json.JsonSerializer.Deserialize<StationBlockOptions>(details.GetProperty("options"), SavedBlueprints.Web)!;
+    StationBlockPlan? plan = await sc.ReplanAsync(found.Surface, found.Recipe, found.Item, options, ct);
+    return plan == null ? Results.NotFound() : Results.Json(plan);
 });
 
 // Der Block aus der Vorschau, aufgebaut und gemessen in einer eigenen Factorio-Instanz.
@@ -263,9 +357,11 @@ app.MapGet("/api/supply-chain/blueprint/test", (BlockTestService test) =>
 app.MapPost("/api/supply-chain/blueprint/test", async (HttpRequest req, SupplyChainService sc, BlockTestService test, CancellationToken ct) => {
     BlueprintRequest? body = await req.ReadFromJsonAsync<BlueprintRequest>();
     if(body == null || string.IsNullOrWhiteSpace(body.Recipe)) return Results.BadRequest("recipe required");
+    if(body.ChainFrom != null) return Results.BadRequest("a chain cannot be tested yet");
     if(test.Unavailable != null) return Results.Json(new { unavailable = test.Unavailable, status = test.Status });
     StationBlockPlan? plan = await sc.BlueprintAsync(body.Surface ?? "nauvis", body.Recipe, body.Item, body.Options, true, ct);
     if(plan == null) return Results.NotFound();
+    if(body.Stage == "starter") plan = plan.Starter ?? plan;
     if(plan.Blueprint == null || plan.Production is not { Ok: true }) return Results.BadRequest("only a block with machines can be tested");
     bool started = test.TryStart(plan, sc.ResearchedTechnologies);
     return Results.Json(new { busy = !started, status = test.Status });
@@ -283,6 +379,16 @@ app.MapPut("/api/supply-chain/locomotive-fuel", async (HttpRequest req, SupplyCh
     LocomotiveFuel? body = await req.ReadFromJsonAsync<LocomotiveFuel>();
     if(body == null || body.Count < 0 || body.Count > 10000) return Results.BadRequest("count between 0 and 10000 required");
     await sc.SetLocomotiveFuelAsync(body with { Item = string.IsNullOrWhiteSpace(body.Item) ? null : body.Item });
+    return Results.Ok();
+});
+
+// Was bei einer Ware im Blueprint-Fenster gewaehlt wurde, gilt beim naechsten Blueprint wieder.
+app.MapPut("/api/supply-chain/blueprint-choices", async (HttpRequest req, SupplyChainService sc) => {
+    RememberChoiceRequest? body = await req.ReadFromJsonAsync<RememberChoiceRequest>();
+    if(body?.Choice == null || !(body.Ware.StartsWith(BlockStation.Request + ":", StringComparison.Ordinal) || body.Ware.StartsWith(BlockStation.Deliver + ":", StringComparison.Ordinal))) {
+        return Results.BadRequest("ware (request:<item> | deliver:<item>) and choice required");
+    }
+    await sc.RememberChoiceAsync(body.Surface ?? "nauvis", body.Ware, body.Choice);
     return Results.Ok();
 });
 
@@ -319,14 +425,28 @@ internal sealed record BlueprintRequest {
     public bool Trains { get; init; } = true;
     public Dictionary<string, bool>? Include { get; init; }
     public Dictionary<string, string>? Names { get; init; }
+    /// <summary>Stationsschluessel -&gt; Zuege je Haltestelle.</summary>
+    public Dictionary<string, int>? TrainCounts { get; init; }
     /// <summary>0 oder ohne Angabe = nur Stationen.</summary>
     public int Machines { get; init; }
     /// <summary>So viele Maschinen, wie hineinpassen; <see cref="Machines"/> gilt dann nicht.</summary>
     public bool Most { get; init; }
+    /// <summary>Fuers Erste nur so viele davon setzen, 0 = alle.</summary>
+    public int Initial { get; init; }
+    /// <summary>Nur Stationen, passend fuer <see cref="Machines"/> Maschinen.</summary>
+    public bool StationsOnly { get; init; }
+    /// <summary>Beim Senden und Testen: starter | expansion, ohne Angabe der ganze Block.</summary>
+    public string? Stage { get; init; }
+    /// <summary>Nur beim Merken: report | expansion.</summary>
+    public string? Kind { get; init; }
+    public string? Note { get; init; }
     /// <summary>Groesse des Blocks in Zellen.</summary>
     public int CellsWide { get; init; } = 1;
     public int CellsHigh { get; init; } = 1;
     public string? Building { get; init; }
+    /// <summary>Die ganze Kette ab diesem Rohstoff, dazu wie viel sie liefern soll.</summary>
+    public string? ChainFrom { get; init; }
+    public double ChainPerMin { get; init; }
     public Dictionary<string, string>? Byproducts { get; init; }
     /// <summary>Zutat -&gt; station | make | open.</summary>
     public Dictionary<string, string>? Sources { get; init; }
@@ -339,14 +459,23 @@ internal sealed record BlueprintRequest {
         Trains = Trains,
         Include = Include ?? new Dictionary<string, bool>(),
         Names = Names ?? new Dictionary<string, string>(),
+        TrainCounts = TrainCounts ?? new Dictionary<string, int>(),
         Machines = Math.Max(0, Machines),
         Most = Most,
+        Initial = Math.Max(0, Initial),
+        StationsOnly = StationsOnly,
         CellsWide = CellsWide,
         CellsHigh = CellsHigh,
         Building = Building,
+        ChainFrom = ChainFrom,
+        ChainPerMin = ChainPerMin,
         Byproducts = Byproducts ?? new Dictionary<string, string>(),
         Sources = Sources ?? new Dictionary<string, string>()
     };
+}
+
+internal sealed record StartResearchRequest {
+    public string Tech { get; init; } = "";
 }
 
 internal sealed record CreateChainRequest {
@@ -365,6 +494,12 @@ internal sealed record UpdateChainRequest {
 
 internal sealed record ReplaceNodesRequest {
     public List<SupplyNode>? Nodes { get; init; }
+}
+
+internal sealed record RememberChoiceRequest {
+    public string? Surface { get; init; }
+    public string Ware { get; init; } = "";
+    public WareChoice? Choice { get; init; }
 }
 
 internal sealed record SetFlagRequest {

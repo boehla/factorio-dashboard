@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import type { BlockTestAnswer, BlockTestFlow, BlockTestReport, BlockTestStatus, BlueprintRequest } from "../../lib/types";
-import { count, num, perMin, plannerApi } from "../../lib/planner";
+import type { BlockTestAnswer, BlockTestFlow, BlockTestReport, BlockTestStatus, BlueprintRequest, BlueprintStage } from "../../lib/types";
+import { count, num, perSec, plannerApi, rate } from "../../lib/planner";
 import { ItemIcon } from "../ItemIcon";
+import { buildingName, itemName } from "../../lib/names";
 
 const UNAVAILABLE: Record<string, string> = {
   disabled: "Der Testlauf ist in den Einstellungen des Dashboards ausgeschaltet.",
@@ -39,18 +40,19 @@ const STATUS: Record<string, string> = {
   low_input_fluid: "zu wenig Fluid zum Heizen"
 };
 
-function problemText(p: BlockTestReport["problems"][number]): string {
+function problemText({ name: id, ...p }: BlockTestReport["problems"][number]): string {
+  const name = buildingName(id);
   const many = p.count > 1 ? `${p.count} × ` : "";
   switch(p.code) {
     case "import": return "Das Spiel kann den Blueprint nicht lesen.";
-    case "unbuilt": return `${many}${p.name} ließ sich nicht bauen.`;
-    case "collision": return `Der Block würde ${many}${p.name} vom Gleisring abreißen.`;
-    case "module": return `${many}${p.name} nimmt ${p.detail} nicht an.`;
-    case "station": return `Die Station ${p.name} gehört zu keiner Ware.`;
-    case "wagon": return `An der Station ${p.name} ist kein Platz für einen Waggon.`;
-    case "power": return `${many}${p.name} hat keinen Stromanschluss.`;
-    case "foreign": return `An der Station für ${p.detail} kommt ${p.name} an.`;
-    case "not_delivered": return `${p.name} kommt nicht an der Lieferstation an.`;
+    case "unbuilt": return `${many}${name} ließ sich nicht bauen.`;
+    case "collision": return `Der Block würde ${many}${name} vom Gleisring abreißen.`;
+    case "module": return `${many}${name} nimmt ${itemName(p.detail)} nicht an.`;
+    case "station": return `Die Station ${id} gehört zu keiner Ware.`;
+    case "wagon": return `An der Station ${id} ist kein Platz für einen Waggon.`;
+    case "power": return `${many}${name} hat keinen Stromanschluss.`;
+    case "foreign": return `An der Station für ${itemName(p.detail)} kommt ${itemName(id)} an.`;
+    case "not_delivered": return `${itemName(id)} kommt nicht an der Lieferstation an.`;
     default: return `Fehler im Testfeld: ${p.detail}`;
   }
 }
@@ -58,7 +60,7 @@ function problemText(p: BlockTestReport["problems"][number]): string {
 const place = (x: number | null, y: number | null) => x == null || y == null ? "" : `bei ${num(x)} / ${num(y)}`;
 
 /** Fragt den Stand ab, solange ein Test läuft. */
-export function useBlockTest(): { answer: BlockTestAnswer | null; running: boolean; start: (req: BlueprintRequest) => Promise<void>; cancel: () => Promise<void> } {
+export function useBlockTest(): { answer: BlockTestAnswer | null; running: boolean; start: (req: BlueprintRequest, stage?: BlueprintStage) => Promise<void>; cancel: () => Promise<void> } {
   const [answer, setAnswer] = useState<BlockTestAnswer | null>(null);
   const state = answer?.status?.state;
   const running = state === "loading" || state === "running";
@@ -70,7 +72,7 @@ export function useBlockTest(): { answer: BlockTestAnswer | null; running: boole
     const timer = setInterval(refresh, 1000);
     return () => clearInterval(timer);
   }, [running, refresh]);
-  const start = async (req: BlueprintRequest) => setAnswer(await plannerApi.startBlockTest(req));
+  const start = async (req: BlueprintRequest, stage?: BlueprintStage) => setAnswer(await plannerApi.startBlockTest(req, stage));
   const cancel = async () => setAnswer(await plannerApi.cancelBlockTest());
   return { answer, running, start, cancel };
 }
@@ -85,9 +87,9 @@ function FlowList({ title, flows }: { title: string; flows: BlockTestFlow[] }) {
       {flows.map(f => (
         <div key={f.item} className="flex items-center gap-1.5 text-xs py-0.5">
           <ItemIcon name={f.item} size={18} />
-          <span className="truncate flex-1" title={f.item}>{f.item}</span>
-          <span className={`whitespace-nowrap ${f.short ? "text-warn" : ""}`}>{perMin(f.actual)}</span>
-          <span className="whitespace-nowrap text-gray-400">{f.planned != null && `von ${num(f.planned)}`}</span>
+          <span className="truncate flex-1" title={f.item}>{itemName(f.item)}</span>
+          <span className={`whitespace-nowrap ${f.short ? "text-warn" : ""}`}>{perSec(f.actual)}</span>
+          <span className="whitespace-nowrap text-gray-400">{f.planned != null && `von ${rate(f.planned)}`}</span>
         </div>
       ))}
     </div>
@@ -110,13 +112,13 @@ function Report({ report, cutShort }: { report: BlockTestReport; cutShort: boole
       {report.causes.slice(0, 4).map((c, i) => (
         <div key={i} className="text-xs">
           {count(c.count, "Maschine schafft", "Maschinen schaffen")} nur {Math.round(c.load * 100)} %
-          {c.status && <>: {STATUS[c.status] ?? c.status}{c.missing.length > 0 && ` (${c.missing.join(", ")})`}, {Math.round(c.share * 100)} % der Zeit</>}
+          {c.status && <>: {STATUS[c.status] ?? c.status}{c.missing.length > 0 && ` (${c.missing.map(itemName).join(", ")})`}, {Math.round(c.share * 100)} % der Zeit</>}
           {" "}<span className="text-gray-400">{c.count > 1 && "z. B. "}{place(c.x, c.y)}</span>
         </div>
       ))}
       {report.verdict === "filling" && (
         <div className="text-xs">
-          Der Block füllt noch seinen Vorrat an {report.filling.join(", ")} und verbraucht dafür einen Teil des Produkts. Ist er voll, kommt
+          Der Block füllt noch seinen Vorrat an {report.filling.map(itemName).join(", ")} und verbraucht dafür einen Teil des Produkts. Ist er voll, kommt
           die geplante Menge heraus.
         </div>
       )}

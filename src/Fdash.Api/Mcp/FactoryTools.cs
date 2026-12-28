@@ -103,7 +103,7 @@ public static class FactoryTools {
         + "Begruendung und Vorschlag. Die direkte Antwort auf 'wo hakt es' und 'was als Naechstes'.")]
     public static string GetProblems(
             SnapshotView view, Microsoft.Extensions.Options.IOptions<McpOptions> opts,
-            [Description("Nur eine Domaene: shortage|machines|power|resources|trains|logistics|platforms|research")]
+            [Description("Nur eine Domaene: bottleneck|shortage|machines|power|resources|trains|logistics|platforms|research")]
             string? domain = null,
             [Description("Mindest-Schweregrad 0..1, Default 0 (alles)")] double minSeverity = 0,
             [Description("Maximale Anzahl, Default 15")] int limit = 15) {
@@ -143,7 +143,7 @@ public static class FactoryTools {
     public static string GetSnapshot(
             SnapshotView view,
             [Description("Job-Name, z. B. power, production, assemblers, trains, resources, logistics, "
-                + "circuits, platforms, research_state, stall, problems")] string job,
+                + "circuits, platforms, research_state, stall, problems, bottlenecks")] string job,
             [Description("Oberflaeche fuer Jobs, die pro Oberflaeche laufen")] string? surface = null) {
         JobPayload? p = view.Get(job, surface != null ? view.ResolveSurface(surface) : null);
         if(p == null) return ToolResponse.NoData(job, surface);

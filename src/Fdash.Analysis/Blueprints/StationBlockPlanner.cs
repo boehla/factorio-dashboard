@@ -38,26 +38,41 @@ public sealed partial class StationBlockPlanner {
     }
 
     /// <param name="item">Das Produkt, um das es geht; null oder unbekannt = Hauptprodukt des Rezepts.</param>
-    public StationBlockPlan Plan(RecipeProto recipe, string? item, StationBlockOptions options, CancellationToken cancel = default) {
+    public StationBlockPlan Plan(RecipeProto recipe, string? item, StationBlockOptions options, CancellationToken cancel = default) =>
+        planned(recipe, item, options, cancel).WithStarter(options.Initial);
+
+    private StationBlockPlan planned(RecipeProto recipe, string? item, StationBlockOptions options, CancellationToken cancel) {
+        string main = mainOf(recipe, item);
+        StationBlockPlan result = options.ChainFrom == null ? plan(recipe, item, options, cancel)
+            : PlanChain(options.ChainFrom, main, options.Most ? null : options.ChainPerMin, options, null, cancel);
+        result.ChainRaws = ChainRaws(main);
+        return result;
+    }
+
+    private static string mainOf(RecipeProto recipe, string? item) =>
+        recipe.Products.FirstOrDefault(p => p.Name == item)?.Name ?? recipe.MainProduct ?? recipe.Products.FirstOrDefault()?.Name ?? recipe.Name;
+
+    private StationBlockPlan plan(RecipeProto recipe, string? item, StationBlockOptions options, CancellationToken cancel) {
         // Reihenfolge wie in den echten Bloecken: Lieferung, Fluid-Abnahme, Item-Abnahme.
         List<BlockStation> list = new List<BlockStation>();
-        string main = recipe.Products.FirstOrDefault(p => p.Name == item)?.Name ?? recipe.MainProduct ?? recipe.Products.FirstOrDefault()?.Name ?? recipe.Name;
+        string main = mainOf(recipe, item);
         foreach(RecipeIo p in recipe.Products.OrderByDescending(p => p.Name == main)) add(list, p, BlockStation.Deliver);
         foreach(RecipeIo i in recipe.Ingredients.OrderByDescending(i => i.Type == "fluid")) add(list, i, BlockStation.Request);
         foreach(BlockStation s in list) decide(s, options);
 
+        bool full = !options.StationsOnly && (options.Machines > 0 || options.Most) && catalog != null;
+        BlockProduction? counted = options.StationsOnly && options.Machines > 0 && catalog != null ? countStops(list, recipe, main, options, catalog) : null;
         StationBlockPlan plan = new StationBlockPlan {
             Recipe = recipe.Name,
             Label = main,
             Stations = list,
             TrainDataKnown = groups.Known,
-            MaxStations = Enumerable.Range(1, 30).Last(n => holds(list.Where(s => s.Included).Take(n)))
+            Building = counted?.Building,
+            Buildings = counted?.Buildings ?? new List<BuildingChoice>(),
+            MaxStations = Enumerable.Range(1, 30).Last(n => holds(stopsOf(list).Take(n)))
         };
-        if((options.Machines > 0 || options.Most) && catalog != null) {
-            planProduction(plan, recipe, main, options, catalog, cancel);
-            return plan;
-        }
-        List<BlockStation> included = list.Where(s => s.Included).ToList();
+        if(full) return planProduction(plan, recipe, main, options, catalog!, cancel);
+        List<BlockStation> included = stopsOf(list).ToList();
         if(included.Count == 0) {
             plan.Error = "no_stations";
         } else if(!holds(included)) {
@@ -67,14 +82,38 @@ public sealed partial class StationBlockPlanner {
             foreach(BlockStation s in included) builder.Add(s, s.Train ? trainFor(s, options.Fuel) : null);
             plan.Blueprint = BlueprintCodec.Encode(builder.Build($"Block {main}", main, iconType(recipe, main)));
             plan.Entities = builder.EntityCount;
-            plan.Trains = included.Count(s => s.Train);
+            plan.Trains = included.Sum(s => s.Train ? s.TrainsPerStop : 0);
         }
         return plan;
     }
 
-    private static bool holds(IEnumerable<BlockStation> stations) {
+    /// <summary>Jede Haltestelle einzeln, die einer Ware untereinander.</summary>
+    private static IEnumerable<BlockStation> stopsOf(IEnumerable<BlockStation> stations) =>
+        stations.Where(s => s.Included).SelectMany(s => Enumerable.Repeat(s, s.Stops));
+
+    /// <summary>Mengen und Haltestellen fuer einen Block, dessen Maschinen der Benutzer selbst setzt; alles kommt und geht mit dem Zug.</summary>
+    private BlockProduction countStops(List<BlockStation> list, RecipeProto recipe, string main, StationBlockOptions options, ProductionCatalog catalog) {
+        ProductionBlock block = new ProductionBlock(catalog, recipe, Math.Min(options.Machines, maxMachines), options.Building, main,
+            new Dictionary<string, string>(), (_, _) => IngredientSources.Station);
+        foreach(WareFlow f in block.Plan.Flows) {
+            BlockStation? s = list.FirstOrDefault(s => s.Role == f.Role && s.Item == f.Item);
+            if(s == null) {
+                // Brennstoff und Asche stehen nicht im Rezept.
+                s = new BlockStation { Item = f.Item, Type = f.Type, Role = f.Role, OnSite = onSite.Contains(f.Item) };
+                decide(s, options);
+                // Reihenfolge wie immer: Lieferung, Fluid-Abnahme, Item-Abnahme.
+                int rank(BlockStation x) => x.Role == BlockStation.Deliver ? 0 : x.Type == "fluid" ? 1 : 2;
+                list.Insert(list.TakeWhile(x => rank(x) <= rank(s)).Count(), s);
+            }
+            s.PerMin = f.PerMin;
+            s.Stops = block.StopsFor(f);
+        }
+        return block.Plan;
+    }
+
+    private static bool holds(IEnumerable<BlockStation> stations, int cellsHigh = 1) {
         List<BlockStation> all = stations.ToList();
-        return StationBlockBuilder.Holds(all.Count(s => s.Type != "fluid"), all.Count(s => s.Type == "fluid"));
+        return StationBlockBuilder.Holds(all.Count(s => s.Type != "fluid"), all.Count(s => s.Type == "fluid"), cellsHigh);
     }
 
     private static string iconType(RecipeProto recipe, string main) =>
@@ -84,15 +123,24 @@ public sealed partial class StationBlockPlanner {
     /// Stationen samt Maschinen. Geht es sich nicht aus, bleibt der Blueprint leer und
     /// <see cref="BlockProduction.Failure"/> sagt warum.
     /// </summary>
-    private void planProduction(StationBlockPlan plan, RecipeProto recipe, string main, StationBlockOptions options, ProductionCatalog catalog,
+    private StationBlockPlan planProduction(StationBlockPlan plan, RecipeProto recipe, string main, StationBlockOptions options, ProductionCatalog catalog,
             CancellationToken cancel) {
-        string? source(string name) {
+        string? source(string name, IReadOnlyList<string> possible) {
+            string key = $"{BlockStation.Request}:{name}";
             if(options.Sources.TryGetValue(name, out string? wanted)) return wanted;
-            if(options.Include.TryGetValue($"{BlockStation.Request}:{name}", out bool include)) return include ? IngredientSources.Station : null;
+            if(options.Include.TryGetValue(key, out bool include)) return include ? IngredientSources.Station : null;
+            // In einem anderen Block ging vielleicht etwas, das hier nicht geht; dann zaehlt die Vorauswahl.
+            if(options.Remembered.GetValueOrDefault(key)?.Source is string last && possible.Contains(last)) return last;
             return onSite.Contains(name) ? null : catalog.Suppliers(name) > 0 ? IngredientSources.Station : IngredientSources.Unsupplied;
         }
+        Dictionary<string, string> byproducts = new Dictionary<string, string>(options.Byproducts);
+        foreach((string key, WareChoice choice) in options.Remembered) {
+            if(choice.Byproduct != null && key.StartsWith(BlockStation.Deliver + ":", StringComparison.Ordinal)) {
+                byproducts.TryAdd(key[(BlockStation.Deliver.Length + 1)..], choice.Byproduct);
+            }
+        }
         ProductionBlock block(int machines, string? building, double load) =>
-            new ProductionBlock(catalog, recipe, machines, building, main, options.Byproducts, source, load);
+            new ProductionBlock(catalog, recipe, machines, building, main, byproducts, source, load);
 
         List<BlockStation> wares = plan.Stations.ToList();
         void stationsFor(BlockProduction p) {
@@ -133,17 +181,31 @@ public sealed partial class StationBlockPlanner {
         plan.Stations.AddRange(wares.Where(s => production.Plan.Flows.Count == 0 || production.Plan.Flows.Any(f => f.Role == s.Role && f.Item == s.Item)));
         if(production.Result == null) {
             plan.Error = "no_layout";
-            return;
+            return plan;
         }
         LayoutResult layout = production.Result;
-        prepare(layout.Stops);
-        builder.AddProduction(layout);
         foreach(WareFlow f in production.Plan.Flows) {
             plan.Stations.First(s => s.Role == f.Role && s.Item == f.Item).Stops = f.Stations;
         }
-        plan.Blueprint = BlueprintCodec.Encode(builder.Build($"Block {main} x{production.Plan.Machines}", main, iconType(recipe, main)));
-        plan.Entities = builder.EntityCount;
-        plan.Trains = layout.Stops.Count(s => stationOf(s).Train);
+        List<BlockStation> stops = layout.Stops.Select(stationOf).ToList();
+        (string Blueprint, int Entities) draw(string label, bool trains, IReadOnlySet<int>? omitted) {
+            StationBlockBuilder b = new StationBlockBuilder(true, wide, high);
+            foreach(BlockStation s in stops) b.Add(s, trains && s.Train ? trainFor(s, options.Fuel) : null);
+            b.AddProduction(layout, omitted);
+            return (BlueprintCodec.Encode(b.Build(label, main, iconType(recipe, main))), b.EntityCount);
+        }
+        StationBlockPlan finished(BlockProduction made, string label, IReadOnlySet<int>? omitted, Func<int, (StationBlockPlan, string)>? split) {
+            (string blueprint, int entities) = draw(label, true, omitted);
+            return new StationBlockPlan {
+                Recipe = plan.Recipe, Label = plan.Label, Stations = plan.Stations, TrainDataKnown = plan.TrainDataKnown, MaxStations = plan.MaxStations,
+                Production = made, Blueprint = blueprint, Entities = entities, Trains = stops.Sum(s => s.Train ? s.TrainsPerStop : 0), Split = split
+            };
+        }
+        int all = production.Plan.Machines;
+        return finished(production.Plan, $"Block {main} x{all}", null, machines => {
+            (BlockProduction reduced, HashSet<int> omitted) = production.Reduced(machines);
+            return (finished(reduced, $"Block {main} x{machines} von {all}", omitted, null), draw($"Block {main} x{all} Ausbau", false, null).Blueprint);
+        });
     }
 
     // Ein Rezept kann dieselbe Ware mehrfach nennen; eine Station reicht dafuer.
@@ -176,11 +238,17 @@ public sealed partial class StationBlockPlanner {
             ?? s.Choices.FirstOrDefault(c => c.Name == standard && c.Trains > 0)
             ?? s.Choices.FirstOrDefault(c => warmth(c, s) == 0);
         s.Station = usual?.Name ?? standard;
+        WareChoice? last = options.Remembered.GetValueOrDefault(s.Key);
+        // Gemerkt vielleicht bei einem Rezept, das dieselbe Ware mit einer anderen Temperatur braucht.
+        if(last?.Station != null && s.Choices.Any(c => c.Name == last.Station && warmth(c, s) >= 0)) s.Station = last.Station;
         if(options.Names.TryGetValue(s.Key, out string? wanted) && s.Choices.Any(c => c.Name == wanted)) s.Station = wanted;
         if(s.Choices.Count == 0) s.Choices.Add(new StationChoice(standard, 0));
 
-        s.Included = options.Include.TryGetValue(s.Key, out bool include) ? include : !s.OnSite;
+        s.Included = options.Include.TryGetValue(s.Key, out bool include) ? include : last?.Include ?? !s.OnSite;
         s.NoTrain = whyNoTrain(s);
+        s.MostTrains = s.Role == BlockStation.Request && s.NoTrain != "long_train" ? 2 : 1;
+        int trains = options.TrainCounts.TryGetValue(s.Key, out int count) ? count : last?.Trains ?? 1;
+        s.TrainsPerStop = Math.Clamp(trains, 1, s.MostTrains);
         s.Train = s.Included && options.Trains && s.NoTrain == null;
     }
 

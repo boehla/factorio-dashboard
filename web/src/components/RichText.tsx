@@ -1,5 +1,6 @@
 import React from "react";
 import { ItemIcon } from "./ItemIcon";
+import { itemName } from "../lib/names";
 
 // Factorio-Rich-Text-Tags, die auf einen Prototyp mit Icon zeigen. Der Name
 // wird ueber /api/icon/{name} (Dateinamen-Stamm) aufgeloest.
@@ -35,7 +36,7 @@ export function RichText({ text, size = 16 }: { text?: string | null; size?: num
         const name = slash >= 0 ? value.slice(slash + 1) : value;
         parts.push(<ItemIcon key={key++} name={name} size={size} />);
       } else if(ICON_TYPES.has(type)) {
-        parts.push(<ItemIcon key={key++} name={value} size={size} fallback={value} />);
+        parts.push(<ItemIcon key={key++} name={value} size={size} fallback={itemName(value)} />);
       }
       // sonstige Tags (color/font/gps/train/...) werden verworfen
     }

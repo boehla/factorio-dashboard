@@ -156,8 +156,8 @@ remote.add_interface("fdash", {
     local force = game.forces.player
     local t = force and force.technologies[name]
     if t and not t.researched and t.enabled and #force.research_queue == 0 then
-      force.add_research(t)
-      return helpers.table_to_json({ result = "ok", tech = name })
+      if force.add_research(t) then return helpers.table_to_json({ result = "ok", tech = name }) end
+      return helpers.table_to_json({ result = "rejected", tech = name, reason = "prerequisites" })
     end
     local reason = (not force and "no_force")
       or (not t and "missing")
@@ -165,6 +165,36 @@ remote.add_interface("fdash", {
       or (not t.enabled and "disabled")
       or "queue_not_empty"
     return helpers.table_to_json({ result = "rejected", tech = name, reason = reason })
+  end,
+
+  --- Haengt eine Technologie hinten an die Warteschlange. Was dort schon steht,
+  --- bleibt, wie es ist. Das Spiel nimmt sie auch an, wenn ihre Voraussetzungen
+  --- selbst erst in der Warteschlange stehen.
+  queue_research = function(name)
+    local force = game.forces.player
+    local t = force and force.technologies[name]
+    local function queue()
+      local names = {}
+      for _, q in pairs(force and force.research_queue or {}) do names[#names + 1] = q.name end
+      return names
+    end
+    local function rejected(reason)
+      return helpers.table_to_json({ result = "rejected", tech = name, reason = reason, queue = queue() })
+    end
+    if not force then return rejected("no_force") end
+    if not t then return rejected("missing") end
+    if t.researched then return rejected("done") end
+    if not t.enabled then return rejected("disabled") end
+    local before = queue()
+    for _, queued in pairs(before) do
+      if queued == name then return rejected("queued") end
+    end
+    if not force.add_research(t) then
+      -- Manche Technologien erforscht man nicht im Labor, sondern durch eine Handlung im Spiel.
+      if t.prototype.research_trigger then return rejected("trigger") end
+      return rejected(#before >= 7 and "queue_full" or "prerequisites")
+    end
+    return helpers.table_to_json({ result = "ok", tech = name, queue = queue() })
   end,
 
   --- Legt einem Spieler einen Blueprint in die Hand (oder ins Inventar).

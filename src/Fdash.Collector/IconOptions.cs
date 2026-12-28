@@ -10,5 +10,7 @@ public sealed class IconOptions {
     // Zuordnung Prototyp -> Icon-Datei; ohne den Dump wird nur ueber den
     // Dateinamen geraten (Items wie wood-seedling -> seedling-1.png fehlen dann).
     public string? DataRawDumpPath { get; set; }
+    // Sprache der angezeigten Namen, wie der Ordner unter locale/ heisst (en, de, ...).
+    public string? Language { get; set; } = "en";
     public bool Enabled { get; set; } = true;
 }

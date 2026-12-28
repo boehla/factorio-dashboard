@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Fdash.Analysis;
 using Fdash.Analysis.Blueprints;
@@ -97,7 +98,7 @@ public sealed class SupplyChainService : IHostedService {
     private readonly Dictionary<string, TrainAvailabilityDto> trainCache = new();
     // Ein Block mit Maschinen rechnet bis zu einigen Sekunden auf mehreren Kernen; immer nur einer.
     private readonly SemaphoreSlim blueprintGate = new SemaphoreSlim(1);
-    private readonly List<(string Key, StationBlockPlan Plan)> recentBlueprints = new List<(string, StationBlockPlan)>();
+    private readonly List<(string Key, StationBlockPlan Plan, int Initial)> recentBlueprints = new List<(string, StationBlockPlan, int)>();
 
     public SupplyChainService(IOptions<StorageOptions> storageOpts, PrototypeExporter proto, ISnapshotBus bus,
             SnapshotView view, TechLedger ledger) {
@@ -168,6 +169,13 @@ public sealed class SupplyChainService : IHostedService {
             CREATE TABLE IF NOT EXISTS planner_settings (
                 key             TEXT PRIMARY KEY,
                 value           TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS blueprint_choices (
+                surface         TEXT NOT NULL,
+                ware            TEXT NOT NULL,
+                kind            TEXT NOT NULL,
+                value           TEXT NOT NULL,
+                PRIMARY KEY (surface, ware, kind)
             );
             PRAGMA journal_mode=WAL;
             PRAGMA foreign_keys=ON;";
@@ -351,6 +359,13 @@ public sealed class SupplyChainService : IHostedService {
                 cmd.Parameters.AddWithValue("$i", item);
                 cmd.Parameters.AddWithValue("$f", flag);
                 await cmd.ExecuteNonQueryAsync();
+                if(flag != FlagOnSite) return;
+                // Die Markierung sagt auch, woher die Ware kommt, und sie ist neuer als die gemerkte Auswahl.
+                cmd.CommandText = "DELETE FROM blueprint_choices WHERE surface = $s AND ware = $w AND kind IN ($include, $source)";
+                cmd.Parameters.AddWithValue("$w", $"{BlockStation.Request}:{item}");
+                cmd.Parameters.AddWithValue("$include", choiceInclude);
+                cmd.Parameters.AddWithValue("$source", choiceSource);
+                await cmd.ExecuteNonQueryAsync();
             }
         }
     }
@@ -374,6 +389,63 @@ public sealed class SupplyChainService : IHostedService {
             }
         }
         return flags;
+    }
+
+    // ---- Letzte Auswahl je Ware im Blueprint-Fenster ----
+
+    private const string choiceInclude = "include";
+    private const string choiceStation = "station";
+    private const string choiceSource = "source";
+    private const string choiceByproduct = "byproduct";
+    private const string choiceTrains = "trains";
+
+    /// <param name="ware">Wie <see cref="BlockStation.Key"/>.</param>
+    /// <param name="choice">Was null ist, bleibt, wie es gespeichert war.</param>
+    public async Task RememberChoiceAsync(string surface, string ware, WareChoice choice) {
+        (string Kind, string? Value)[] values = {
+            (choiceInclude, choice.Include?.ToString()), (choiceStation, choice.Station), (choiceSource, choice.Source), (choiceByproduct, choice.Byproduct),
+            (choiceTrains, choice.Trains?.ToString(CultureInfo.InvariantCulture))
+        };
+        using(SqliteConnection conn = new SqliteConnection(connStr)) {
+            await conn.OpenAsync();
+            foreach((string kind, string? value) in values) {
+                if(value == null) continue;
+                using(SqliteCommand cmd = conn.CreateCommand()) {
+                    cmd.CommandText = @"INSERT INTO blueprint_choices (surface, ware, kind, value) VALUES ($s, $w, $k, $v)
+                        ON CONFLICT(surface, ware, kind) DO UPDATE SET value = excluded.value";
+                    cmd.Parameters.AddWithValue("$s", surface);
+                    cmd.Parameters.AddWithValue("$w", ware);
+                    cmd.Parameters.AddWithValue("$k", kind);
+                    cmd.Parameters.AddWithValue("$v", value);
+                    await cmd.ExecuteNonQueryAsync();
+                }
+            }
+        }
+    }
+
+    public async Task<Dictionary<string, WareChoice>> GetChoicesAsync(string surface) {
+        Dictionary<string, WareChoice> choices = new Dictionary<string, WareChoice>(StringComparer.Ordinal);
+        using(SqliteConnection conn = new SqliteConnection(connStr)) {
+            await conn.OpenAsync();
+            using(SqliteCommand cmd = conn.CreateCommand()) {
+                cmd.CommandText = "SELECT ware, kind, value FROM blueprint_choices WHERE surface = $s";
+                cmd.Parameters.AddWithValue("$s", surface);
+                using(SqliteDataReader r = await cmd.ExecuteReaderAsync()) {
+                    while(await r.ReadAsync()) {
+                        string ware = r.GetString(0), value = r.GetString(2);
+                        WareChoice known = choices.GetValueOrDefault(ware) ?? new WareChoice();
+                        switch(r.GetString(1)) {
+                            case choiceInclude: choices[ware] = known with { Include = value == bool.TrueString }; break;
+                            case choiceStation: choices[ware] = known with { Station = value }; break;
+                            case choiceSource: choices[ware] = known with { Source = value }; break;
+                            case choiceByproduct: choices[ware] = known with { Byproduct = value }; break;
+                            case choiceTrains: choices[ware] = known with { Trains = int.TryParse(value, out int trains) ? trains : null }; break;
+                        }
+                    }
+                }
+            }
+        }
+        return choices;
     }
 
     // ---- Einstellungen fuer alle Blueprints ----
@@ -483,17 +555,37 @@ public sealed class SupplyChainService : IHostedService {
     public async Task<StationBlockPlan?> BlueprintAsync(string surface, string recipe, string? item, StationBlockOptions options,
             bool asShown, CancellationToken cancel) {
         if(!proto.Loaded || !proto.Recipes.TryGetValue(recipe, out RecipeProto? r)) return null;
+        // Der Teilausbau gehoert nicht zum Schluessel: Er entsteht aus demselben Block, ohne neu zu rechnen.
         options.Fuel = await GetLocomotiveFuelAsync();
         string key = JsonSerializer.Serialize(new { surface, recipe, item, options });
         await blueprintGate.WaitAsync(cancel);
         try {
-            StationBlockPlan? shown = asShown ? recentBlueprints.LastOrDefault(b => b.Key == key).Plan : null;
-            if(shown != null) return shown;
+            (string Key, StationBlockPlan Plan, int Initial) known = recentBlueprints.LastOrDefault(b => b.Key == key);
+            // Aendert sich nur der Teilausbau, soll der grosse Block derselbe bleiben; sonst passten sie nicht zusammen.
+            if(known.Plan != null && (asShown || known.Initial != options.Initial)) {
+                remember(key, known.Plan, options.Initial);
+                return known.Plan.WithStarter(options.Initial);
+            }
             StationBlockPlan plan = await planBlueprintAsync(surface, r, item, options, cancel);
-            recentBlueprints.RemoveAll(b => b.Key == key);
-            recentBlueprints.Add((key, plan));
-            if(recentBlueprints.Count > 20) recentBlueprints.RemoveAt(0);
+            remember(key, plan, options.Initial);
             return plan;
+        } finally {
+            blueprintGate.Release();
+        }
+    }
+
+    private void remember(string key, StationBlockPlan plan, int initial) {
+        recentBlueprints.RemoveAll(b => b.Key == key);
+        recentBlueprints.Add((key, plan, initial));
+        if(recentBlueprints.Count > 20) recentBlueprints.RemoveAt(0);
+    }
+
+    /// <summary>Rechnet eine Meldung noch einmal, mit der Auswahl von damals und dem Spielstand von jetzt.</summary>
+    public async Task<StationBlockPlan?> ReplanAsync(string surface, string recipe, string? item, StationBlockOptions options, CancellationToken cancel) {
+        if(!proto.Loaded || !proto.Recipes.TryGetValue(recipe, out RecipeProto? r)) return null;
+        await blueprintGate.WaitAsync(cancel);
+        try {
+            return (await plannerAsync(surface)).Plan(r, item, options, cancel);
         } finally {
             blueprintGate.Release();
         }
@@ -504,13 +596,18 @@ public sealed class SupplyChainService : IHostedService {
 
     private async Task<StationBlockPlan> planBlueprintAsync(string surface, RecipeProto recipe, string? item, StationBlockOptions options,
             CancellationToken cancel) {
+        options.Remembered = await GetChoicesAsync(surface);
+        return (await plannerAsync(surface)).Plan(recipe, item, options, cancel);
+    }
+
+    private async Task<StationBlockPlanner> plannerAsync(string surface) {
         Dictionary<string, int> stations = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach(JsonProperty s in Json.Object(surfaceData("stations", surface), "stations")) {
             stations[s.Name] = Json.Int(s.Value, "stops");
         }
         TrainGroupIndex groups = new TrainGroupIndex(view.Get("train_groups")?.Data ?? default);
         Dictionary<string, HashSet<string>> flags = await loadFlagsAsync(surface);
-        return new StationBlockPlanner(groups, stations, flags[FlagOnSite], productionCatalog(surface)).Plan(recipe, item, options, cancel);
+        return new StationBlockPlanner(groups, stations, flags[FlagOnSite], productionCatalog(surface));
     }
 
     /// <summary>Gebaeude, Belts und Inserter fuer den Blueprint-Generator, dazu was davon schon baubar ist.</summary>
@@ -523,7 +620,8 @@ public sealed class SupplyChainService : IHostedService {
             Recipes = proto.Recipes,
             CanBuild = item => recipes.ProducedBy(item).Any(r => !RecipeIndex.IsDisposal(r) && available.TierOf(r) == RecipeTier.Available),
             Unlocked = name => proto.Recipes.TryGetValue(name, out RecipeProto? r) && available.TierOf(r) == RecipeTier.Available,
-            Suppliers = item => provides.TryGetValue(item, out TrainItemInfo? info) ? info.StationCount : 0
+            Suppliers = item => provides.TryGetValue(item, out TrainItemInfo? info) ? info.StationCount : 0,
+            Raws = proto.Resources.Values.Where(r => r.Product != null).Select(r => r.Product!).Distinct().ToList()
         };
     }
 

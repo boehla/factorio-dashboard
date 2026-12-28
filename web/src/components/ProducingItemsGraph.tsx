@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph2D from "react-force-graph-2d";
 import { ItemIcon } from "./ItemIcon";
 import { SearchInput } from "./SearchInput";
-import { itemMatches } from "../lib/format";
 import {
   GraphMeta, useGraphMeta, useRecipeMachineCounts, useActiveIngredients
 } from "../lib/graphMeta";
 import { ShortageTreeView, ROOT_COLOR } from "./ShortageTree";
 import { buildShortageTree, useMissingMap, useRootCauseSet, type MissingMap } from "../lib/shortages";
+import { byName, itemMatches, itemName as gameName, itemStarts, recipeName, useNames } from "../lib/names";
 
 interface GNode { id: string; isOre: boolean; isFluid: boolean }
 interface GLink { source: string; target: string }
@@ -100,7 +100,7 @@ function ItemDetail({ itemName, meta, production, assemblers, missingMap, isRoot
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 min-w-0">
           <ItemIcon name={itemName} size={22} />
-          <span className="font-semibold truncate">{itemName}</span>
+          <span className="font-semibold truncate" title={itemName}>{gameName(itemName)}</span>
           {itemData?.type === "fluid" && (
             <span className="text-[10px] px-1 rounded shrink-0"
               style={{ color: FLUID_COLOR, border: `1px solid ${FLUID_COLOR}` }}>Fluid</span>
@@ -173,7 +173,7 @@ function ItemDetail({ itemName, meta, production, assemblers, missingMap, isRoot
               const exact = cnt > 0 && r.energy > 0 ? cnt * (amt / r.energy) * avgSpeed * 60 : 0;
               return (
                 <div key={r.name} className="flex justify-between">
-                  <span className="truncate text-gray-300">{r.name}</span>
+                  <span className="truncate text-gray-300" title={r.name}>{recipeName(r.name)}</span>
                   <span className="text-gray-500 ml-2 shrink-0 tabular-nums">
                     {cnt > 0 ? <>{cnt} · {fmtPerMin(exact)}/min</> : <>&mdash;</>}
                   </span>
@@ -190,7 +190,7 @@ function ItemDetail({ itemName, meta, production, assemblers, missingMap, isRoot
           <div className="flex flex-col gap-0.5 text-xs">
             {usedIn.slice(0, 15).map(r => (
               <div key={r.name} className="flex justify-between text-gray-400">
-                <span className="truncate">{r.name}</span>
+                <span className="truncate" title={r.name}>{recipeName(r.name)}</span>
                 <span className="text-gray-500 ml-2 shrink-0">{machineCounts.get(r.name) ?? 0}</span>
               </div>
             ))}
@@ -328,18 +328,18 @@ export function ProducingItemsGraph({ planet, production, assemblers }:
   // Suchtreffer: Praefix-Treffer zuerst, dann alphabetisch — "iron" listet
   // iron-plate vor steel-plate-from-iron.
   const searching = search.trim() !== "";
+  const names = useNames();
   const matchList = useMemo(() => {
     if(!searching) return [];
-    const q = search.trim().toLowerCase();
     return data.nodes
       .filter(n => itemMatches(n.id, search))
       .map(n => n.id)
       .sort((a, b) => {
-        const pa = a.toLowerCase().startsWith(q) ? 0 : 1;
-        const pb = b.toLowerCase().startsWith(q) ? 0 : 1;
-        return pa - pb || a.localeCompare(b);
+        const pa = itemStarts(a, search) ? 0 : 1;
+        const pb = itemStarts(b, search) ? 0 : 1;
+        return pa - pb || byName(a, b);
       });
-  }, [data, search, searching]);
+  }, [data, search, searching, names]);
   const matches = useMemo(() => new Set(matchList), [matchList]);
 
   if(!production?.items) {
@@ -409,7 +409,7 @@ export function ProducingItemsGraph({ planet, production, assemblers }:
                   ${name === selectedNode
                     ? "border-[#f97316] text-gray-100"
                     : "border-panelborder text-gray-300 hover:bg-white/10"}`}>
-                <ItemIcon name={name} size={14} />{name}
+                <ItemIcon name={name} size={14} />{gameName(name)}
               </button>
             ))}
             {matchList.length > 12 && (
@@ -549,7 +549,7 @@ export function ProducingItemsGraph({ planet, production, assemblers }:
                 ctx.fillStyle = "#e5e7eb";
                 ctx.textAlign = "center";
                 ctx.textBaseline = "top";
-                ctx.fillText(node.id, node.x, node.y + r + 1);
+                ctx.fillText(gameName(node.id), node.x, node.y + r + 1);
               }
               ctx.globalAlpha = 1;
             }}

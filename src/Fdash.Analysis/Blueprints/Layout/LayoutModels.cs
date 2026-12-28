@@ -137,8 +137,8 @@ internal sealed class LayoutRequest {
 internal sealed class DenseRequest {
     /// <summary><see cref="LayoutRequest.Machines"/> gilt hier nicht.</summary>
     public required LayoutRequest Main { get; init; }
-    /// <summary>Anlagen, die dem Hauptrezept auf so vielen Maschinen vor Ort zuarbeiten.</summary>
-    public Func<int, List<PlantOrder>>? Plants { get; init; }
+    /// <summary>Anlagen, die dem Hauptrezept auf so vielen Maschinen vor Ort zuarbeiten, dazu <see cref="LayoutResult.Shares"/>.</summary>
+    public Func<int, IReadOnlyDictionary<string, List<double>>, List<PlantOrder>>? Plants { get; init; }
     /// <summary>Gewuenschte Maschinen, null = so viele wie moeglich.</summary>
     public int? Machines { get; init; }
     /// <summary>Mehr versorgen die Pumpen der Fluid-Stationen nicht.</summary>
@@ -165,11 +165,25 @@ internal sealed class Ground {
 }
 
 /// <summary>Ein Teil des fertigen Blocks; die Position ist wie im Blueprint die Mitte.</summary>
-internal sealed record LayoutEntity(string Name, double X, double Y, int Direction, JsonObject? Extra = null);
+/// <param name="Machine">Nur bei Maschinen, die ein Teilausbau weglassen kann.</param>
+internal sealed record LayoutEntity(string Name, double X, double Y, int Direction, JsonObject? Extra = null, MachineSlot? Machine = null);
+
+/// <summary>Welche Maschine das ist. Ein Teilausbau behaelt von jeder Ware die mit den kleinsten Nummern.</summary>
+/// <param name="Ware">Null beim Hauptrezept, sonst die Ware, die sie im Block herstellt.</param>
+/// <param name="Number">
+/// Beim Hauptrezept zaehlt sie je Reihe von der Sammelstrasse weg: Manche Fluids laufen durch die Maschinen einer Reihe,
+/// und bis zur letzten kommen sie nur, wenn alle davor stehen.
+/// </param>
+internal sealed record MachineSlot(string? Ware, int Number, int Width, int Height);
 
 internal sealed class LayoutResult {
     public List<LayoutEntity> Entities { get; } = new List<LayoutEntity>();
     public List<LayoutWire> Wires { get; } = new List<LayoutWire>();
+    /// <summary>
+    /// Im Block hergestellte Items: was jede ihrer Anlagen je Sekunde liefern muss. Eine Anlage hat nur einen Belt,
+    /// fuer mehr braucht es weitere.
+    /// </summary>
+    public Dictionary<string, List<double>> Shares { get; } = new Dictionary<string, List<double>>(StringComparer.Ordinal);
     /// <summary>Stehen im Blueprint ganz hinten, damit sie erst nach allem anderen gebaut werden.</summary>
     public List<Tile> Lamps { get; } = new List<Tile>();
     /// <summary>Reihen mal Maschinen je Reihe, fuer die Anzeige.</summary>

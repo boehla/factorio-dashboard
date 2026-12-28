@@ -65,6 +65,11 @@ public sealed class RconSnapshotSource : ISnapshotSource, IGameControl {
         return await executeAsync(cmd, ct);
     }
 
+    public async Task<string> QueueResearchAsync(string tech, CancellationToken ct) {
+        string safe = RequireSafeIdentifier(tech);
+        return await executeAsync($"/silent-command rcon.print(remote.call('fdash','queue_research','{safe}'))", ct);
+    }
+
     public async Task ExportPrototypesAsync(CancellationToken ct) {
         await executeAsync("/silent-command rcon.print(remote.call('fdash','export_prototypes'))", ct);
     }

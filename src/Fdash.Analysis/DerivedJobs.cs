@@ -25,6 +25,30 @@ public sealed class TrainDerivedJob : IDerivedJob {
 }
 
 /// <summary>
+/// Ursachen der Engpaesse, je Oberflaeche. Veroeffentlicht <c>bottlenecks@surface</c>.
+///
+/// Muss vor <see cref="ProblemsDerivedJob"/> laufen: dessen Rangliste uebernimmt die Ursachen.
+/// </summary>
+public sealed class BottleneckDerivedJob : IDerivedJob {
+    private readonly ISnapshotBus bus;
+    private readonly SnapshotView view;
+    private readonly BottleneckAnalyzer analyzer;
+
+    public BottleneckDerivedJob(ISnapshotBus bus, SnapshotView view, BottleneckAnalyzer analyzer) {
+        this.bus = bus;
+        this.view = view;
+        this.analyzer = analyzer;
+    }
+
+    public async Task RunAsync(ModSnapshot snapshot, string saveId, long ts, CancellationToken ct) {
+        foreach(string surface in view.Surfaces) {
+            JsonElement payload = FdashJson.ToElement(analyzer.Analyze(surface));
+            await bus.PublishAsync(new Snapshot("bottlenecks@" + surface, saveId, ts, payload));
+        }
+    }
+}
+
+/// <summary>
 /// Problem-Rangliste ueber alle Domaenen. Veroeffentlicht <c>problems</c>.
 ///
 /// Muss nach <see cref="TrainDerivedJob"/> laufen — die Zug-Probleme kommen aus

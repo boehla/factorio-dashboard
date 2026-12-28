@@ -25,7 +25,7 @@ function job.run(st, si, budget)
     local name = e.backer_name or "?"
     local a = acc[name]
     if not a then
-      a = { stops = 0, trains = 0, limit = 0, unlimited = 0, disabled = 0 }
+      a = { stops = 0, trains = 0, limit = 0, unlimited = 0, disabled = 0, at = {} }
       acc[name] = a
     end
     a.stops = a.stops + 1
@@ -38,6 +38,13 @@ function job.run(st, si, budget)
     local okl, limit = pcall(function() return e.trains_limit end)
     if okl and type(limit) == "number" then a.limit = a.limit + limit
     else a.unlimited = a.unlimited + 1 end
+
+    -- Je Stop [x, y, Limit, Zuege]; -1 heisst "kein Limit". Der Server braucht
+    -- die Lage, um Beladestation und Hersteller zusammenzubringen.
+    local pos = e.position
+    a.at[#a.at + 1] = { math.floor(pos.x), math.floor(pos.y),
+                        (okl and type(limit) == "number") and limit or -1,
+                        (ok and type(count) == "number") and count or 0 }
 
     if e.status == defines.entity_status.disabled_by_control_behavior then
       a.disabled = a.disabled + 1
@@ -53,7 +60,8 @@ function job.run(st, si, budget)
       trains = a.trains,
       -- Nur aussagekraeftig, wenn ueberhaupt Limits gesetzt sind.
       limit = (a.unlimited == 0) and a.limit or nil,
-      disabled = (a.disabled > 0) and a.disabled or nil
+      disabled = (a.disabled > 0) and a.disabled or nil,
+      at = a.at
     }
   end
 

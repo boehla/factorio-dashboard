@@ -6,6 +6,8 @@ import { BlueprintButton } from "./BlueprintDialog";
 import { ItemPicker } from "./ItemPicker";
 import { RecipePicker } from "./RecipePicker";
 import { nodeId, Rows } from "./ChainTree";
+import { bothNames, itemName, recipeName } from "../../lib/names";
+import { GameName } from "../GameName";
 
 const DONE: Record<string, string> = {
   train: "Ziel ist am Zug", onsite: "Ziel ist on-site", running: "Ziel läuft, aber nicht am Zug"
@@ -22,7 +24,8 @@ function findPath(nodes: SupplyNode[], item: string, base: number[] = []): strin
   return null;
 }
 
-const rateText = (v: number | null) => v == null ? "" : v.toString().replace(".", ",");
+// Gespeichert ist das Ziel pro Minute, im Feld steht es pro Sekunde.
+const rateText = (perMin: number | null) => perMin == null ? "" : parseFloat((perMin / 60).toPrecision(6)).toString().replace(".", ",");
 
 export interface Focus { chain: number; item: string; nonce: number }
 
@@ -123,7 +126,7 @@ export function ChainCard({ chain, summary, surface, items, recipe, expanded, hi
       // Ohne gewaehltes Rezept hat der Server eines fuer das Ziel ausgesucht.
       if(r.recipeName !== chain.recipeName) await onUpdate({ recipeName: r.recipeName });
       setNote(`${r.planned} Items mit Rezept versehen.`
-        + (r.unresolved.length > 0 ? ` Ohne Rezept bleiben: ${r.unresolved.join(", ")}.` : ""));
+        + (r.unresolved.length > 0 ? ` Ohne Rezept bleiben: ${r.unresolved.map(itemName).join(", ")}.` : ""));
     } catch {
       onError("Zerlegen ist fehlgeschlagen.");
     } finally {
@@ -133,10 +136,13 @@ export function ChainCard({ chain, summary, surface, items, recipe, expanded, hi
   };
 
   const saveRate = () => {
+    // Unveraendert: nicht neu speichern, sonst verschoebe die gerundete Anzeige den Wert.
+    if(rate === rateText(chain.targetPerMin)) return;
     const v = rate.trim() === "" ? 0 : parseFloat(rate.replace(",", "."));
     if(!isFinite(v) || v < 0) { setRate(rateText(chain.targetPerMin)); return; }
-    if(v === (chain.targetPerMin ?? 0)) return;
-    onUpdate({ targetPerMin: v });
+    const perMin = parseFloat((v * 60).toPrecision(12));
+    if(perMin === (chain.targetPerMin ?? 0)) { setRate(rateText(chain.targetPerMin)); return; }
+    onUpdate({ targetPerMin: perMin });
   };
 
   // Erst Rezept oder Item speichern, dann die Zutaten: der Server rechnet den
@@ -154,7 +160,7 @@ export function ChainCard({ chain, summary, surface, items, recipe, expanded, hi
         <button className="flex items-center gap-1 text-left" aria-expanded={expanded} onClick={() => onExpand(!expanded)}>
           <span className="text-xs text-gray-500 w-4">{expanded ? "▼" : "▶"}</span>
           <ItemIcon name={chain.targetItem} size={22} />
-          <span className="text-sm font-semibold">{chain.targetItem}</span>
+          <span className="text-sm font-semibold"><GameName id={chain.targetItem} /></span>
         </button>
         {summary && (summary.status === "open"
           ? <span className="text-xs text-gray-400">
@@ -169,7 +175,7 @@ export function ChainCard({ chain, summary, surface, items, recipe, expanded, hi
             <input value={rate} inputMode="decimal" placeholder="–" onChange={e => setRate(e.target.value)}
               onBlur={saveRate} onKeyDown={e => { if(e.key === "Enter") e.currentTarget.blur(); }}
               className="w-16 bg-black/30 border border-panelborder rounded px-1.5 py-0.5 text-right text-gray-100 outline-none focus:border-gray-500" />
-            /min
+            /s
           </label>
           <button className="px-2 py-0.5 rounded text-xs bg-green-800 text-green-100 hover:bg-green-700 disabled:opacity-50"
             disabled={busy || !canBreakdown} onClick={breakdown}
@@ -196,7 +202,7 @@ export function ChainCard({ chain, summary, surface, items, recipe, expanded, hi
             <ItemPicker items={items} label="Item ändern" className={btn}
               onPick={i => setTarget({ targetItem: i, recipeName: "" }, [])} />
             <RecipePicker item={chain.targetItem} surface={surface} current={chain.recipeName || null}
-              label={chain.recipeName ? `Rezept: ${chain.recipeName}` : "Rezept wählen"} className={btn}
+              label={chain.recipeName ? `Rezept: ${bothNames(chain.recipeName, recipeName)}` : "Rezept wählen"} className={btn}
               onPick={r => setTarget({ recipeName: r.name }, nodesFromRecipe(r.ingredients))} />
             <ItemPicker items={items} label="+ Zutat" className={btn} title="Etwas ergänzen, das nicht im Rezept steht"
               onPick={i => save([...latest.current, ...nodesFromRecipe([{ name: i, type: "item", amount: 1 }])])} />

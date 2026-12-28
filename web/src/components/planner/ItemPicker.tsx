@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
-import { itemMatches } from "../../lib/format";
 import { ItemIcon } from "../ItemIcon";
 import { SearchInput } from "../SearchInput";
 import { Popover } from "./Popover";
+import { byLength, itemMatches, itemName } from "../../lib/names";
+import { GameName } from "../GameName";
 
 /** Knopf, der eine Itemsuche oeffnet. */
 export function ItemPicker({ items, label, className, title, onPick }:
@@ -11,9 +12,8 @@ export function ItemPicker({ items, label, className, title, onPick }:
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
 
-  // Kuerzere Namen zuerst: wer "iron plate" tippt, meint selten die 40 Varianten.
   const hits = query.trim() === "" ? [] : items.filter(n => itemMatches(n, query))
-    .sort((a, b) => a.length - b.length || a.localeCompare(b)).slice(0, 40);
+    .sort(byLength(itemName)).slice(0, 40);
   const pick = (item: string) => { onPick(item); setOpen(false); setQuery(""); };
 
   return (
@@ -31,7 +31,7 @@ export function ItemPicker({ items, label, className, title, onPick }:
             {hits.map(n => (
               <button key={n} onClick={() => pick(n)}
                 className="w-full flex items-center text-left px-1 py-0.5 rounded hover:bg-gray-700">
-                <ItemIcon name={n} size={18} />{n}
+                <ItemIcon name={n} size={18} /><span className="truncate"><GameName id={n} /></span>
               </button>
             ))}
           </div>

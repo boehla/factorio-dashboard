@@ -24,6 +24,11 @@ public sealed class WareFlow {
     public List<string> Sources { get; init; } = new List<string>();
     /// <summary>Kein Bestandteil des Rezepts, sondern Brennstoff der Maschinen oder dessen Asche.</summary>
     public bool Fuel { get; init; }
+
+    internal WareFlow Scaled(double by) => new WareFlow {
+        Item = Item, Type = Type, Role = Role, PerMin = PerMin * by, Stations = Stations, Byproduct = Byproduct, Mode = Mode, Modes = Modes,
+        Source = Source, Sources = Sources, Fuel = Fuel
+    };
 }
 
 /// <summary>Was mit einem Nebenprodukt geschieht.</summary>
@@ -71,25 +76,33 @@ public sealed class BlockProduction {
     public StarterStock? Starter { get; set; }
     /// <summary>Welche Anordnung es geworden ist, fuers Fehlersuchen.</summary>
     public string Variant { get; set; } = "";
+    /// <summary>Woran einzelne Varianten gescheitert sind, fuers Fehlersuchen.</summary>
+    public IReadOnlyDictionary<string, int> Attempts { get; set; } = new Dictionary<string, int>();
 }
 
 /// <summary>Rechnet ein Rezept mit N Maschinen in einen Auftrag fuer den <see cref="BlockLayouter"/> um.</summary>
 internal sealed class ProductionBlock {
     private readonly LayoutRequest? request;
     private readonly SiteProduction? site;
-    private readonly double pumpPerSecond;
+    private readonly double pumpPerSecond, powerEach;
+    private readonly LayoutParts parts;
 
     public BlockProduction Plan { get; }
     public LayoutResult? Result { get; private set; }
     /// <summary>Neben den Maschinen stehen auch Anlagen fuer Zutaten, die Suche dauert dann laenger.</summary>
     public bool HasPlants => site is { Any: true };
+    /// <summary>Mit diesen Anlagen kommt <see cref="Solve"/> nicht zurecht.</summary>
+    public bool DenseOnly => site != null && site.Simple() == null;
 
     /// <param name="main">Das Produkt, um das es geht; alle anderen sind Nebenprodukte.</param>
     /// <param name="byproducts">Ware -&gt; <see cref="ByproductModes"/>; ohne Angabe holt sie der Zug, Asche wird verbrannt.</param>
-    /// <param name="source">Woher eine Zutat kommen soll, einer aus <see cref="IngredientSources"/>; null = nicht mit dem Zug.</param>
+    /// <param name="source">Woher eine Zutat kommen soll, einer aus <see cref="IngredientSources"/>; null = nicht mit dem Zug.
+    /// Bekommt die Zutat und was fuer sie moeglich ist.</param>
     /// <param name="load">Auslastung, mit der gerechnet wird.</param>
     public ProductionBlock(ProductionCatalog catalog, RecipeProto recipe, int machines, string? building, string main,
-            IReadOnlyDictionary<string, string> byproducts, Func<string, string?> source, double load = 1) {
+            IReadOnlyDictionary<string, string> byproducts, Func<string, IReadOnlyList<string>, string?> source, double load = 1) {
+        parts = catalog.Parts();
+        pumpPerSecond = catalog.PumpPerSecond;
         List<BuildingChoice> choices = catalog.Ready ? catalog.BuildingsFor(recipe) : new List<BuildingChoice>();
         BuildingChoice? choice = choices.FirstOrDefault(b => b.Name == building) ?? choices.FirstOrDefault();
         Plan = new BlockProduction {
@@ -103,7 +116,7 @@ internal sealed class ProductionBlock {
         else if((choice.Energy == "burner" || choice.Energy == "fluid") && choice.Fuel == null) Plan.Failure = "no_fuel";
         if(Plan.Failure != null) return;
 
-        pumpPerSecond = catalog.PumpPerSecond;
+        powerEach = choice.PowerW * load;
         CrafterProto crafter = catalog.Crafter(choice.Name)!;
         double crafts = choice.CraftsPerMin / 60 * load;
         List<(string Name, string Type, bool Output, double PerMachine)> amounts = new List<(string, string, bool, double)>();
@@ -143,7 +156,7 @@ internal sealed class ProductionBlock {
                 sources.Add(IngredientSources.Station);
                 if(site.CanMake(recipe.Ingredients.FirstOrDefault(i => i.Name == name) ?? new RecipeIo { Name = name, Type = type })) sources.Add(IngredientSources.Make);
                 if(fluid) sources.Add(IngredientSources.Open);
-                string? wanted = source(name);
+                string? wanted = source(name, sources);
                 if(wanted == IngredientSources.Unsupplied) wanted = sources.Contains(IngredientSources.Make) ? IngredientSources.Make : IngredientSources.Station;
                 from = wanted != null && sources.Contains(wanted) ? wanted : sources.ElementAtOrDefault(1);
                 if(from == IngredientSources.Make) site.Add(name, perMachine, perMachine / crafts);
@@ -169,7 +182,7 @@ internal sealed class ProductionBlock {
         }
         request = new LayoutRequest {
             Building = choice.Name, Recipe = crafter.Type == "furnace" ? null : recipe.Name, Machines = machines, Views = views,
-            Wares = wares, Parts = catalog.Parts(), MachineExtra = ProductionCatalog.MachineExtra(choice)
+            Wares = wares, Parts = parts, MachineExtra = ProductionCatalog.MachineExtra(choice)
         };
     }
 
@@ -184,7 +197,7 @@ internal sealed class ProductionBlock {
         LayoutRequest simple = site.Any ? request.With(request.Wares.Select(w => w.Made ? w.With(pumps[w.Name]) : w).ToList()) : request;
         BlockLayouter layouter = new BlockLayouter(simple, prepare, limit, cancel);
         Result = layouter.Solve();
-        Attempts = layouter.Attempts;
+        Plan.Attempts = layouter.Attempts;
         Plan.Failure = layouter.Failure;
         if(Result == null) return false;
         describe();
@@ -200,7 +213,7 @@ internal sealed class ProductionBlock {
         Plan.Machines = Result.Machines;
         Plan.PowerW *= scale;
         if(site!.Any) {
-            (List<SiteMachines> machines, double power) = site.Describe(Result.Machines);
+            (List<SiteMachines> machines, double power) = site.Describe(Result.Machines, Result.Shares);
             Plan.Site.AddRange(machines);
             Plan.Starter = site.StarterFor(Result.Machines);
             Plan.PowerW += power;
@@ -224,7 +237,7 @@ internal sealed class ProductionBlock {
             AtMost = request.Wares.Where(w => w.Fluid && w.Station).Select(w => (int)Math.Min(1e6, pumpPerSecond / w.PerMachine)).Append(int.MaxValue).Min()
         }, prepare, limit, cancel);
         Result = layouter.Solve();
-        Attempts = layouter.Attempts;
+        Plan.Attempts = layouter.Attempts;
         Plan.Failure = layouter.Failure;
         if(Result == null) {
             Plan.Fits = layouter.Fits;
@@ -234,6 +247,45 @@ internal sealed class ProductionBlock {
         return true;
     }
 
-    /// <summary>Woran die einzelnen Varianten gescheitert sind.</summary>
-    public IReadOnlyDictionary<string, int> Attempts { get; private set; } = new Dictionary<string, int>();
+    /// <summary>So viele Haltestellen braucht diese Menge, wenn eine einen Belt oder eine Pumpe voll auslastet.</summary>
+    public int StopsFor(WareFlow flow) =>
+        Math.Max(1, (int)Math.Ceiling(flow.PerMin / 60 / (flow.Type == "fluid" ? pumpPerSecond : Math.Min(parts.BeltPerSecond * 0.95, parts.StationPerSecond)) - 1e-6));
+
+    /// <summary>
+    /// Derselbe Block mit weniger Maschinen: Belts, Rohre und Masten bleiben alle, damit der ganze spaeter genau darueber passt.
+    /// Ohne ihre Maschine legten Inserter die Ware auf den Boden, deshalb fehlen auch sie.
+    /// </summary>
+    /// <param name="machines">Weniger, als <see cref="Result"/> hat.</param>
+    /// <returns>Der verkleinerte Plan und die Nummern der Teile, die wegfallen.</returns>
+    public (BlockProduction Plan, HashSet<int> Omitted) Reduced(int machines) {
+        List<LayoutEntity> all = Result!.Entities;
+        // Beliefern mehrere Anlagen verschiedene Reihen, muessen alle bleiben.
+        Dictionary<string, List<double>> fixedShares = Result.Shares.Where(s => s.Value.Count > 1).ToDictionary(s => s.Key, s => s.Value, StringComparer.Ordinal);
+        Dictionary<string, int> counts = site!.CountsFor(machines, fixedShares);
+        HashSet<int> omitted = new HashSet<int>();
+        HashSet<Tile> gone = new HashSet<Tile>();
+        for(int i = 0; i < all.Count; i++) {
+            if(all[i].Machine is not MachineSlot slot || slot.Number < (slot.Ware == null ? machines : counts.GetValueOrDefault(slot.Ware, int.MaxValue))) continue;
+            omitted.Add(i);
+            int left = (int)Math.Round(all[i].X - slot.Width / 2.0), top = (int)Math.Round(all[i].Y - slot.Height / 2.0);
+            for(int x = 0; x < slot.Width; x++) for(int y = 0; y < slot.Height; y++) gone.Add(new Tile(left + x, top + y));
+        }
+        for(int i = 0; i < all.Count; i++) {
+            LayoutEntity e = all[i];
+            if(e.Name != parts.Inserter.Name && e.Name != parts.LongInserter.Name && e.Name != parts.FastInserter?.Name) continue;
+            Tile at = new Tile((int)Math.Floor(e.X), (int)Math.Floor(e.Y));
+            int dir = e.Direction / 4;
+            if(gone.Contains(at.Step(dir)) || gone.Contains(at.Step(Dir.Opposite(dir)))) omitted.Add(i);
+        }
+
+        double scale = (double)machines / Plan.Machines;
+        (List<SiteMachines> own, double power) = site.Any ? site.Describe(machines, fixedShares) : (new List<SiteMachines>(), 0);
+        BlockProduction plan = new BlockProduction {
+            Machines = machines, Building = Plan.Building, Buildings = Plan.Buildings, Load = Plan.Load, Flows = Plan.Flows.Select(f => f.Scaled(scale)).ToList(),
+            Rows = Plan.Rows, Rings = Plan.Rings, CellsWide = Plan.CellsWide, CellsHigh = Plan.CellsHigh, PowerW = powerEach * machines + power,
+            Starter = site.Any ? site.StarterFor(machines) : null, Variant = Plan.Variant
+        };
+        plan.Site.AddRange(own);
+        return (plan, omitted);
+    }
 }

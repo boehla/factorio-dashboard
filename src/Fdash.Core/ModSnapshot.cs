@@ -75,6 +75,12 @@ public interface IGameControl {
     /// <summary>Setzt die Forschung. Die Validierung passiert im Mod.</summary>
     Task<string> SetResearchAsync(string tech, CancellationToken ct);
 
+    /// <summary>
+    /// Haengt eine Forschung hinten an die Warteschlange (Mod 0.7.0); ist sie leer, beginnt sie sofort. Antwort ist das JSON
+    /// des Mods samt neuer Warteschlange.
+    /// </summary>
+    Task<string> QueueResearchAsync(string tech, CancellationToken ct);
+
     /// <summary>Stoesst den Prototyp-Export erneut an.</summary>
     Task ExportPrototypesAsync(CancellationToken ct);
 

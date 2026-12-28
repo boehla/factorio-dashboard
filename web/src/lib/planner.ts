@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useGraphMeta } from "./graphMeta";
-import type { BlockTestAnswer, BlueprintRequest, BlueprintSent, BuildListData, ItemFlag, LocomotiveFuel, RecipeIo, RecipeOption, StationBlockPlan, SupplyChain, SupplyNode } from "./types";
+import type { BlockTestAnswer, BlueprintRequest, BlueprintSent, BlueprintStage, BuildListData, ItemFlag, LocomotiveFuel, RecipeIo, RecipeOption, ResearchQueue, ResearchStarted, SavedBlueprint, StationBlockPlan, SupplyChain, SupplyNode, WareChoice } from "./types";
+import { byName, useNames } from "./names";
 
 // --- REST ---
 async function call<T>(url: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -37,18 +38,36 @@ export const plannerApi = {
   recipes: (item: string, surface: string) =>
     call<RecipeOption[]>(`${base}/recipes/${encodeURIComponent(item)}?surface=${encodeURIComponent(surface)}`),
   blueprint: (req: BlueprintRequest, signal?: AbortSignal) => call<StationBlockPlan>(`${base}/blueprint`, "POST", req, signal),
-  sendBlueprint: (req: BlueprintRequest, target: "hand" | "library", player?: string) =>
-    call<BlueprintSent>(`${base}/blueprint/send`, "POST", { ...req, target, player }),
+  sendBlueprint: (req: BlueprintRequest, target: "hand" | "library", player?: string, stage?: BlueprintStage) =>
+    call<BlueprintSent>(`${base}/blueprint/send`, "POST", { ...req, target, player, stage }),
+  savedBlueprints: () => call<SavedBlueprint[]>(`${base}/blueprint/saved`),
+  savedBlueprint: (id: number) => call<SavedBlueprint>(`${base}/blueprint/saved/${id}`),
+  /** Meldung oder Vollausbau; gespeichert wird, was die Vorschau gerade zeigt. */
+  saveBlueprint: (req: BlueprintRequest, kind: SavedBlueprint["kind"], note?: string) =>
+    call<{ id: number }>(`${base}/blueprint/saved`, "POST", { ...req, kind, note }),
+  removeSavedBlueprint: (id: number) => call<unknown>(`${base}/blueprint/saved/${id}`, "DELETE"),
+  sendSavedBlueprint: (id: number, target: "hand" | "library", player?: string) =>
+    call<BlueprintSent>(`${base}/blueprint/saved/${id}/send`, "POST", { target, player }),
+  researchQueue: () => call<ResearchQueue>("/api/research/queue"),
+  startResearch: (tech: string) => call<ResearchStarted>("/api/research/start", "POST", { tech }),
   blockTest: () => call<BlockTestAnswer>(`${base}/blueprint/test`),
-  startBlockTest: (req: BlueprintRequest) => call<BlockTestAnswer>(`${base}/blueprint/test`, "POST", req),
+  startBlockTest: (req: BlueprintRequest, stage?: BlueprintStage) => call<BlockTestAnswer>(`${base}/blueprint/test`, "POST", { ...req, stage }),
   cancelBlockTest: () => call<BlockTestAnswer>(`${base}/blueprint/test`, "DELETE"),
   locomotiveFuel: (surface: string) =>
     call<LocomotiveFuel>(`${base}/locomotive-fuel?surface=${encodeURIComponent(surface)}`),
   setLocomotiveFuel: (item: string | null, count: number) =>
     call<unknown>(`${base}/locomotive-fuel`, "PUT", { item, count }),
+  /** `ware` ist der Schlüssel der Station, z. B. `request:water`. */
+  rememberChoice: (surface: string, ware: string, choice: WareChoice) =>
+    call<unknown>(`${base}/blueprint-choices`, "PUT", { surface, ware, choice }),
   setFlag: (surface: string, item: string, flag: ItemFlag, on: boolean) =>
     call<unknown>(`${base}/flags`, "PUT", { surface, item, flag, on })
 };
+
+// --- Gemerkte Blueprints ---
+export const SAVED_CHANGED = "fdash-saved-blueprints";
+/** Sagt der Liste auf der Seite „Blueprints“, dass ein Eintrag dazugekommen ist. */
+export const savedChanged = () => window.dispatchEvent(new Event(SAVED_CHANGED));
 
 // --- Gemerkte Ansicht ---
 // useState, das einen Seitenneustart ueberlebt. Ein kaputter Eintrag (alte
@@ -90,20 +109,25 @@ export function updateAt(nodes: SupplyNode[], path: number[],
 // --- Rezepte zum Nachschlagen ---
 export interface RecipeInfo { name: string; energy: number; ingredients: RecipeIo[]; products: RecipeIo[] }
 
-export function useRecipeLookup(): { recipe: (name: string) => RecipeInfo | undefined; items: string[] } {
+const NO_RECIPES: RecipeInfo[] = [];
+
+/** `items` sind alle Waren, `products` nur die, die ein Rezept herstellt. */
+export function useRecipeLookup(): { recipe: (name: string) => RecipeInfo | undefined; items: string[]; products: string[]; recipes: RecipeInfo[] } {
   const meta = useGraphMeta();
-  const { map, items } = useMemo(() => {
+  const names = useNames();
+  const { map, items, products } = useMemo(() => {
     const map = new Map<string, RecipeInfo>();
-    const names = new Set<string>();
+    const all = new Set<string>(), made = new Set<string>();
     for(const r of meta?.recipes ?? []) {
       map.set(r.name, r);
-      for(const p of r.products) names.add(p.name);
-      for(const i of r.ingredients) names.add(i.name);
+      for(const p of r.products) { all.add(p.name); made.add(p.name); }
+      for(const i of r.ingredients) all.add(i.name);
     }
-    return { map, items: [...names].sort() };
-  }, [meta]);
+    return { map, items: [...all].sort(byName), products: [...made].sort(byName) };
+    // Mit den Namen aus dem Spiel ändert sich die Reihenfolge.
+  }, [meta, names]);
   const recipe = useCallback((name: string) => map.get(name), [map]);
-  return { recipe, items };
+  return { recipe, items, products, recipes: meta?.recipes ?? NO_RECIPES };
 }
 
 // --- Zwischenablage ---
@@ -133,4 +157,10 @@ export function num(v: number): string {
   return v.toLocaleString("de-DE", { maximumFractionDigits: digits });
 }
 export const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-export const perMin = (v: number) => `${num(v)}/min`;
+// Server und Datenbank rechnen pro Minute, der Planner zeigt alles pro Sekunde.
+/** Menge pro Minute als Zahl pro Sekunde. Kleine Mengen behalten zwei gültige Stellen, sonst stünde dort 0. */
+export function rate(perMin: number): string {
+  const v = perMin / 60;
+  return v > 0 && v < 1 ? v.toLocaleString("de-DE", { maximumSignificantDigits: 2 }) : num(v);
+}
+export const perSec = (perMin: number) => `${rate(perMin)}/s`;

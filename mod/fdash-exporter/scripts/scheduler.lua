@@ -32,6 +32,8 @@ local JOBS = {
   require("scripts.jobs.platforms"),
   require("scripts.jobs.orbital"),
   require("scripts.jobs.stations"),
+  require("scripts.jobs.requests"),
+  require("scripts.jobs.sites"),
   require("scripts.jobs.fluids"),
   require("scripts.jobs.containers"),
   require("scripts.jobs.alerts"),

@@ -41,8 +41,8 @@ public sealed class IconService {
         lock(gate) {
             if(built) return;
             try {
-                dataPath = expand(options.FactorioDataPath);
-                string? modsPath = expand(options.ModsPath);
+                dataPath = ModFolder.Expand(options.FactorioDataPath);
+                string? modsPath = ModFolder.Expand(options.ModsPath);
                 if(!string.IsNullOrWhiteSpace(dataPath) && Directory.Exists(dataPath)) {
                     indexDirectory(dataPath!);
                 }
@@ -137,7 +137,7 @@ public sealed class IconService {
     }
 
     private void loadDataRawDump() {
-        string? dump = expand(options.DataRawDumpPath);
+        string? dump = ModFolder.Expand(options.DataRawDumpPath);
         if(string.IsNullOrWhiteSpace(dump) || !File.Exists(dump)) {
             log.LogInformation("No data-raw-dump.json at {Path} — icons fall back to filename matching. "
                 + "Run `factorio --dump-data` once for complete icons.", dump ?? "(unset)");
@@ -149,9 +149,6 @@ public sealed class IconService {
             log.LogWarning(ex, "Failed to parse {Path}", dump);
         }
     }
-
-    private static string? expand(string? path) =>
-        string.IsNullOrWhiteSpace(path) ? path : Environment.ExpandEnvironmentVariables(path);
 
     private void indexDirectory(string root) {
         // Nur icon-Verzeichnisse durchsuchen, um nicht das ganze data/ zu scannen.
@@ -167,11 +164,11 @@ public sealed class IconService {
         // Entpackte Mods (Ordner "name" oder "name_version").
         foreach(string dir in Directory.EnumerateDirectories(modsPath)) {
             string name = Path.GetFileName(dir);
-            registerMod(modDirs, stripVersion(name), dir);
+            ModFolder.Register(modDirs, ModFolder.StripVersion(name), dir);
         }
         foreach(string zip in Directory.EnumerateFiles(modsPath, "*.zip")) {
-            string name = stripVersion(Path.GetFileNameWithoutExtension(zip));
-            registerMod(modZips, name, zip);
+            string name = ModFolder.StripVersion(Path.GetFileNameWithoutExtension(zip));
+            ModFolder.Register(modZips, name, zip);
             try {
                 using(ZipArchive archive = ZipFile.OpenRead(zip)) {
                     foreach(ZipArchiveEntry entry in archive.Entries) {
@@ -186,40 +183,6 @@ public sealed class IconService {
                 log.LogDebug(ex, "skip mod zip {Zip}", zip);
             }
         }
-    }
-
-    // Bei mehreren Versionen desselben Mods (flib_0.15.0 + flib_0.16.5) gewinnt
-    // die hoechste — Factorio laedt ebenfalls nur die neueste.
-    private static void registerMod(Dictionary<string, string> map, string name, string path) {
-        if(!map.TryGetValue(name, out string? existing)) {
-            map[name] = path;
-            return;
-        }
-        if(compareVersion(versionOf(path), versionOf(existing)) > 0) map[name] = path;
-    }
-
-    private static string stripVersion(string name) {
-        int i = name.LastIndexOf('_');
-        if(i <= 0) return name;
-        string tail = name.Substring(i + 1);
-        return tail.Length > 0 && char.IsDigit(tail[0]) ? name.Substring(0, i) : name;
-    }
-
-    private static string versionOf(string path) {
-        string name = Path.GetFileNameWithoutExtension(path);
-        int i = name.LastIndexOf('_');
-        return i > 0 ? name.Substring(i + 1) : "";
-    }
-
-    private static int compareVersion(string a, string b) {
-        string[] pa = a.Split('.');
-        string[] pb = b.Split('.');
-        for(int i = 0; i < Math.Max(pa.Length, pb.Length); i++) {
-            int va = i < pa.Length && int.TryParse(pa[i], out int x) ? x : 0;
-            int vb = i < pb.Length && int.TryParse(pb[i], out int y) ? y : 0;
-            if(va != vb) return va.CompareTo(vb);
-        }
-        return 0;
     }
 }
 

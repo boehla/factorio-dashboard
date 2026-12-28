@@ -18,14 +18,16 @@ public sealed record BlockTrain(string Group, JsonArray Records, JsonArray Inter
 /// <summary>
 /// Setzt den Stationsteil eines City Blocks aus fertigen Modulen zusammen.
 ///
-/// Eine Zelle misst 128 x 128 Tiles und liegt auf dem absoluten Raster; der
-/// Gleisring darum liegt schon. Die Module stammen aus den gebauten Bloecken des
+/// Eine Zelle misst 128 x 128 Tiles, der Gleisring darum liegt schon. Die Module stammen aus den gebauten Bloecken des
 /// Saves (docs/blueprint-generator-machbarkeit.md), ihre Koordinaten sind relativ
 /// zur Haltestelle. Von unten nach oben gestapelt sitzt die letzte Haltestelle
 /// immer auf derselben Hoehe, darunter liegt fuer alle Bloecke dieselbe Anbindung.
 /// </summary>
 public sealed class StationBlockBuilder {
     private const int cellSize = 128;
+    // Halbe Zelle: Im Save liegt ein Teil der Gleisringe um 64 versetzt. Der Block landet mit seiner linken oberen
+    // Ecke in dem Rasterfeld, auf das die Maus zeigt.
+    private const int gridSize = 64;
     private const int stopX = 55;
     private const int lowestStopY = 93;
     private const int gapAboveFluid = 6;
@@ -138,16 +140,22 @@ public sealed class StationBlockBuilder {
     }
 
     /// <summary>Uebernimmt die fertig gerechneten Maschinen, Belts und Rohre.</summary>
-    internal void AddProduction(LayoutResult layout) {
-        int first = entities.Count + 1;
-        foreach(LayoutWire w in layout.Wires) wires.Add((first + w.A, w.PortA, first + w.B, w.PortB));
-        foreach(LayoutEntity p in layout.Entities) {
+    /// <param name="omitted">Plaetze in der Liste der Teile, die nicht mit in den Blueprint sollen.</param>
+    internal void AddProduction(LayoutResult layout, IReadOnlySet<int>? omitted = null) {
+        placeStations();
+        Dictionary<int, int> ids = new Dictionary<int, int>();
+        for(int i = 0; i < layout.Entities.Count; i++) {
+            if(omitted?.Contains(i) == true) continue;
+            LayoutEntity p = layout.Entities[i];
             JsonObject e = p.Extra?.DeepClone().AsObject() ?? new JsonObject();
             e["name"] = p.Name;
             e["position"] = position(p.X, p.Y);
             if(p.Direction != 0) e["direction"] = p.Direction;
-            int id = append(e);
+            int id = ids[i] = append(e);
             if(p.Name == pole) poles.Add((id, p.X, p.Y));
+        }
+        foreach(LayoutWire w in layout.Wires) {
+            if(ids.TryGetValue(w.A, out int a) && ids.TryGetValue(w.B, out int b)) wires.Add((a, w.PortA, b, w.PortB));
         }
         lamps.AddRange(layout.Lamps);
     }
@@ -155,7 +163,9 @@ public sealed class StationBlockBuilder {
     public JsonObject Build(string label, string icon, string iconType) {
         placeStations();
         for(int i = 0; i < slots.Count; i++) {
-            if(slots[i].Train != null) placeTrain(slots[i].Train!, heights![i]);
+            if(slots[i].Train == null) continue;
+            placeTrain(slots[i].Train!, heights![i], false);
+            if(slots[i].Station.TrainsPerStop > 1) placeTrain(slots[i].Train!, heights![i], true);
         }
         connectPoles();
         foreach(Tile t in lamps) append(new JsonObject { ["name"] = lamp, ["position"] = position(t.X + 0.5, t.Y + 0.5) });
@@ -171,7 +181,7 @@ public sealed class StationBlockBuilder {
             ["wires"] = wireList,
             ["item"] = "blueprint",
             ["version"] = gameVersion,
-            ["snap-to-grid"] = new JsonObject { ["x"] = cellSize, ["y"] = cellSize },
+            ["snap-to-grid"] = new JsonObject { ["x"] = gridSize, ["y"] = gridSize },
             ["absolute-snapping"] = true
         };
         if(schedules.Count > 0) {
@@ -203,7 +213,7 @@ public sealed class StationBlockBuilder {
             e["position"] = position(x, y);
             if(kind == "train-stop" && station != null) {
                 e["station"] = station.Station;
-                e["manual_trains_limit"] = 1;
+                e["manual_trains_limit"] = station.TrainsPerStop;
             }
             ids[id] = placed[key] = append(e);
             if(kind == pole) poles.Add((ids[id], x, y));
@@ -229,9 +239,11 @@ public sealed class StationBlockBuilder {
         }
     }
 
-    private void placeTrain(BlockTrain train, int stopY) {
+    /// <param name="waiting">Der zweite Zug: Er steht hinter dem ersten vor dessen Signal, der Waggon schon in der Kurve.
+    /// Die Lage ist an wartenden Zuegen im Save gemessen.</param>
+    private void placeTrain(BlockTrain train, int stopY, bool waiting) {
         JsonObject loco = new JsonObject {
-            ["name"] = train.Locomotive, ["position"] = position(stopX + 3, stopY + 2), ["orientation"] = 0.75
+            ["name"] = train.Locomotive, ["position"] = position(stopX + (waiting ? 17 : 3), stopY + 2), ["orientation"] = 0.75
         };
         if(train.Fuel != null && train.FuelStacks.Count > 0) {
             loco["items"] = new JsonArray(new JsonObject {
@@ -243,7 +255,8 @@ public sealed class StationBlockBuilder {
         }
         int front = append(loco);
         int back = append(new JsonObject {
-            ["name"] = train.Wagon, ["position"] = position(stopX + 10, stopY + 2), ["orientation"] = 0.25
+            ["name"] = train.Wagon, ["position"] = waiting ? position(stopX + 23.796875, stopY + 3.1328125) : position(stopX + 10, stopY + 2),
+            ["orientation"] = waiting ? 0.31518 : 0.25
         });
         couplings.Add(new JsonObject { ["stock"] = front, ["back"] = back });
         couplings.Add(new JsonObject { ["stock"] = back, ["back"] = front });

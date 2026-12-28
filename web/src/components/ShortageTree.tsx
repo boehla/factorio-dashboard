@@ -2,6 +2,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { ItemIcon } from "./ItemIcon";
 import { buildShortageTree, fmtAmount, type MissingMap, type ShortageNode } from "../lib/shortages";
+import { itemName } from "../lib/names";
 
 // Rot = Wurzel-Ursache (fehlt selbst nichts mehr), gelb = fehlt, weil weiter
 // unten etwas fehlt. Gleiche Logik wie DSPs Root-Issue-Markierung.
@@ -17,7 +18,7 @@ export function ShortageTreeView({ nodes }: { nodes: ShortageNode[] }) {
         <li key={n.item} className="py-0.5">
           <span className="whitespace-nowrap">
             <ItemIcon name={n.item} size={14} />
-            <span style={{ color: n.isRoot ? ROOT_COLOR : CHAIN_COLOR }}>{n.item}</span>
+            <span style={{ color: n.isRoot ? ROOT_COLOR : CHAIN_COLOR }}>{itemName(n.item)}</span>
             <span className="text-gray-400 ml-1 tabular-nums">{fmtAmount(n.amount)}</span>
           </span>
           <ShortageTreeView nodes={n.children} />
@@ -52,7 +53,7 @@ export function ShortageChips({ missing, map, size = 16, max = 6 }:
           onMouseEnter={e => setPop({ item: name, x: e.clientX, y: e.clientY })}
           onMouseMove={e => setPop(p => (p?.item === name ? { item: name, x: e.clientX, y: e.clientY } : p))}
           onMouseLeave={() => setPop(p => (p?.item === name ? null : p))}>
-          <ItemIcon name={name} size={size} fallback={name} />
+          <ItemIcon name={name} size={size} fallback={itemName(name)} />
           <span className="text-xs tabular-nums"
             style={{ color: map.has(name) ? CHAIN_COLOR : ROOT_COLOR }}>
             {fmtAmount(amount)}
@@ -77,8 +78,8 @@ function ShortagePopover({ item, map, x, y }:
       rounded-lg p-2 text-xs shadow-xl max-w-[20rem] max-h-[60vh] overflow-hidden"
       style={{ left: flip ? undefined : x + 14, right: flip ? window.innerWidth - x + 14 : undefined, top: y + 14 }}>
       <div className="whitespace-nowrap mb-1">
-        <ItemIcon name={item} size={16} fallback={item} />
-        <span style={{ color: map.has(item) ? CHAIN_COLOR : ROOT_COLOR }}>{item}</span>
+        <ItemIcon name={item} size={16} fallback={itemName(item)} />
+        <span style={{ color: map.has(item) ? CHAIN_COLOR : ROOT_COLOR }}>{itemName(item)}</span>
         <span className="text-gray-500 ml-1">fehlt</span>
       </div>
       {nodes.length > 0

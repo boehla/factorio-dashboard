@@ -73,6 +73,11 @@ public sealed class GameLink : ISnapshotSource, IGameControl {
         return await rcon.SetResearchAsync(tech, ct);
     }
 
+    public async Task<string> QueueResearchAsync(string tech, CancellationToken ct) {
+        if(rcon == null) throw new InvalidOperationException("Starting research needs RCON — set Collector:RconPassword.");
+        return await rcon.QueueResearchAsync(tech, ct);
+    }
+
     public async Task ExportPrototypesAsync(CancellationToken ct) {
         if(rcon == null) return;
         await rcon.ExportPrototypesAsync(ct);

@@ -1,6 +1,7 @@
 import { Panel } from "./Panel";
 import { ItemIcon } from "./ItemIcon";
 import { fmtAmount } from "../lib/shortages";
+import { itemName } from "../lib/names";
 
 // Bestände im Logistiknetz und in Kisten. Zusammen mit dem Maschinenstatus
 // ergibt das die Suchrichtung: volle Puffer heissen "Abnehmer fehlt", leere
@@ -45,7 +46,7 @@ export function StoragePanel({ logistics, containers }: { logistics: any; contai
 
       {shown.map(r => (
         <div key={r.item} className="grid grid-cols-[1fr_auto_auto] gap-3 items-center text-sm">
-          <span className="truncate"><ItemIcon name={r.item} size={16} />{r.item}</span>
+          <span className="truncate"><ItemIcon name={r.item} size={16} />{itemName(r.item)}</span>
           <span className="text-gray-400 tabular-nums w-16 text-right" title="im Logistiknetz">
             {r.net > 0 ? fmtAmount(r.net) : "—"}
           </span>

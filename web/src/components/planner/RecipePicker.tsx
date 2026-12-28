@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { RecipeIo, RecipeOption, RecipeTier } from "../../lib/types";
 import { count, num, plannerApi, type RecipeInfo } from "../../lib/planner";
-import { itemMatches } from "../../lib/format";
 import { ItemIcon } from "../ItemIcon";
 import { SearchInput } from "../SearchInput";
+import { ResearchButton } from "./ResearchButton";
 import { Popover } from "./Popover";
+import { itemName, recipeMatches, recipeName, techName } from "../../lib/names";
+import { GameName } from "../GameName";
 
 const TIER: Record<RecipeTier, { label: string; cls: string }> = {
   available: { label: "freigeschaltet", cls: "text-ok" },
@@ -22,7 +24,7 @@ function IoList({ title, ios }: { title: string; ios: RecipeIo[] }) {
         <div key={i} className="flex items-center whitespace-nowrap">
           <span className="w-12 pr-1.5 text-right tabular-nums text-gray-400">{num(io.amount)}</span>
           <ItemIcon name={io.name} size={18} />
-          <span>{io.name}</span>
+          <span title={io.name}>{itemName(io.name)}</span>
         </div>
       ))}
     </div>
@@ -34,7 +36,7 @@ export function RecipeCard({ recipe }: { recipe: RecipeInfo & Partial<RecipeOpti
   return (
     <div className="text-xs p-2 flex flex-col gap-2">
       <div>
-        <div className="font-semibold">{recipe.name}</div>
+        <div className="font-semibold"><GameName id={recipe.name} of={recipeName} /></div>
         <div className="text-gray-500">
           {num(recipe.energy)} s{recipe.category ? ` · ${recipe.category}` : ""}
           {recipe.machineCount ? ` · läuft in ${recipe.machineCount} Maschinen` : ""}
@@ -48,8 +50,9 @@ export function RecipeCard({ recipe }: { recipe: RecipeInfo & Partial<RecipeOpti
           <div className="text-[10px] uppercase tracking-wide text-gray-500">
             Fehlende Forschung ({recipe.techs.length})
           </div>
-          {recipe.techs.slice(-6).map(t => <div key={t}>{t}</div>)}
+          {recipe.techs.slice(-6).map(t => <div key={t} title={t}>{techName(t)}</div>)}
           {recipe.techs.length > 6 && <div className="text-gray-500">und {recipe.techs.length - 6} davor</div>}
+          {recipe.tier === "researchable" && <div className="mt-1 flex flex-col items-start gap-1"><ResearchButton techs={recipe.techs} withName /></div>}
         </div>
       )}
     </div>
@@ -64,14 +67,18 @@ export function RecipeName({ name, info, className }:
     <>
       <span className={`underline decoration-dotted decoration-gray-600 underline-offset-2 ${className ?? ""}`}
         onMouseEnter={e => setAnchor(e.currentTarget)} onMouseLeave={() => setAnchor(null)}>
-        {name}
+        <GameName id={name} of={recipeName} />
       </span>
       {anchor && info && <Popover anchor={anchor} passive><RecipeCard recipe={info} /></Popover>}
     </>
   );
 }
 
-function badges(r: RecipeOption) {
+/** Was ohne „alle zeigen“ in der Liste steht. */
+export const isUsual = (r: RecipeOption, current: string | null) =>
+  r.standard || r.name === current || (!r.disposal && r.tier !== "locked");
+
+export function RecipeBadges({ recipe: r }: { recipe: RecipeOption }) {
   return (
     <span className="ml-auto pl-3 flex gap-2 shrink-0">
       {r.standard && <span className="text-gray-300">Standard</span>}
@@ -107,11 +114,11 @@ export function RecipePicker({ item, surface, current, label, className, onPick,
     return () => { stale = true; };
   }, [open, item, surface]);
 
-  const usual = (r: RecipeOption) => r.standard || r.name === current || (!r.disposal && r.tier !== "locked");
+  const usual = (r: RecipeOption) => isUsual(r, current);
   const list = recipes ?? [];
   const pool = list.filter(r => all || usual(r));
   const hidden = list.filter(r => !usual(r)).length;
-  const shown = pool.filter(r => itemMatches(r.name, query));
+  const shown = pool.filter(r => recipeMatches(r.name, query));
   const preview = hover ?? list.find(r => r.name === current) ?? shown[0];
 
   return (
@@ -138,8 +145,8 @@ export function RecipePicker({ item, surface, current, label, className, onPick,
                     className={`w-full flex items-center px-2 py-1 text-left hover:bg-gray-700
                       ${r.name === current ? "bg-gray-800" : ""}
                       ${r.tier === "available" || r.tier === "researchable" ? "" : "text-gray-500"}`}>
-                    <span className="truncate">{r.name}</span>
-                    {badges(r)}
+                    <span className="truncate" title={r.name}><GameName id={r.name} of={recipeName} /></span>
+                    <RecipeBadges recipe={r} />
                   </button>
                 ))}
               </div>

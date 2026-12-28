@@ -13,7 +13,17 @@ web/                  The frontend (React + TS + Vite + Tailwind + uPlot).
 
 ## Screenshots
 
-Overview — power, research, alerts and robots at a glance:
+The start page answers one question: what is really holding the factory back? It starts from what is waiting, meaning empty
+trains without a free loading station, requester chests whose network lacks the item, and labs without science packs. From
+there it follows the recipes down and shows only the root item, with the reason: too few machines, a by-product that is full,
+an inserter that is too slow, or goods that do not arrive. **Weg zeigen** shows the path. Full tanks and idle machines that
+nobody waits for are not reported. Clicking a position copies a map link for the game chat.
+
+This needs mod 0.8.0. With an older mod the page still works from the trains, but it knows neither chests nor locations.
+It relies on station names: `[virtual-signal=signal-input]` marks a loading station, `[virtual-signal=signal-output]` an
+unloading station.
+
+The previous overview is under **Details** — power, research, alerts and robots at a glance:
 
 ![Overview](docs/screenshots/overview.png)
 
@@ -23,7 +33,8 @@ Supply chain planner: one build list across all planned items, sorted by what ca
 
 Each entry can be turned into a blueprint of its train stations, trains included. Copy the string, or let the mod
 (0.5.0 or later) put it into your hand or into the game library. The block layout is a 128×128 city block with an
-existing rail ring.
+existing rail ring. Stations that load trains get a green lamp that lights up when a full load is ready. The dialog
+remembers your last choice per item, such as making water inside the block, and starts with it next time.
 
 With mod 0.6.0 the blueprint can also hold the production itself: enter a number of machines, and the server lays out
 machines, belts, inserters, pipes, byproduct disposal and power. If the block does not fit, the dialog says why
@@ -35,8 +46,33 @@ be made inside the block when they need nothing from outside: water from pumps, 
 water, and feedback loops such as seedlings grown from the product. Recipes with more ingredients than belts fit beside a
 machine, such as science packs, get a circular belt that carries all of them evenly mixed.
 
+A block can also run a whole recipe chain, for example `antimonium-ore` to `sb-grade-04` or `ore-titanium` to
+`titanium-plate`. Pick **ganze Kette ab …** next to the recipe and enter an amount per minute, or ask for as much as
+possible. All intermediate products share one ring belt per line, and each machine takes what it needs. A circuit lets raw
+material onto the ring in small, evenly spaced portions and stops it before the ring fills up. Byproducts that your trains
+carry get a station and burn the surplus; the rest is burnt. The server picks the best recipes you have researched, so
+the same block gets better after new research. Chains that need many machines can spread over 1×2, 2×1 or 2×2 cells; one
+station of raw material stays the upper limit. **Testen** does not support chains yet.
+
+Each ingredient station gets one train or two, and its train limit matches. The second train waits right behind the first.
+
+The **Blueprints** page offers the same for every item and recipe, without a chain: search for an item or a recipe name,
+choose the recipe, and the block appears below.
+
+Machines are expensive in Pyanodons. Plan the full block, tick **zuerst nur** and enter how many machines to place now. The
+first stage already holds every station, belt, pipe and pole, so only machines and their inserters are missing. Paste the
+full build over it later, or place the machines by hand. The server keeps the full build on the **Blueprints** page, and it
+comes without trains, because the first ones are already running.
+
+If a layout fails or looks bad, switch to **Nur Stationen**: you get the stations and trains that a given number of machines
+needs and do the routing yourself. **Melden** stores the settings, the result and your note. The reports are listed on the
+**Blueprints** page, and an AI reads them with `get_blueprint_reports`.
+
+Items that wait for research have a button that starts the next missing technology or appends it to the research queue. It
+needs RCON and mod 0.7.0; with an older mod it only works while the queue is empty.
+
 The **Testen** button builds the block for real, in a separate Factorio instance with your mods, and reports how many
-machines work and what goes in and out per minute. Your save and server are not touched. A Pyanodons block takes about a
+machines work and what goes in and out per second. Your save and server are not touched. A Pyanodons block takes about a
 minute, most of it loading mods. The instance is closed as soon as the result is in, after 5 minutes at the latest, and
 together with the dashboard if that is closed. It needs Factorio on the same machine as the dashboard; the paths come
 from the `Icons` section unless you set `BlockTest:FactorioPath` and `BlockTest:ModsPath`. Trains do not run in the
@@ -120,7 +156,7 @@ Collector__RconPassword=secret
 RCON is only mandatory for **auto-research** — the single writing path. Without it the
 dashboard still shows a research suggestion, it just does not apply it.
 
-### 3. Icons (optional)
+### 3. Icons and item names (optional)
 
 The prototype-to-PNG mapping comes from `data-raw-dump.json`, because the runtime API does not
 expose icon paths. Generate it once — and after every mod change:
@@ -131,6 +167,11 @@ expose icon paths. Generate it once — and after every mod change:
 
 It lands in `%APPDATA%\Factorio\script-output\data-raw-dump.json`. Without it the dashboard
 only guesses from the file name, so items whose icon file is named differently stay blank.
+
+The names shown in the dashboard ("Antimony (grade 4)" for `sb-grade-04`) come from the locale files of the game and
+the enabled mods, found through the same `Icons` section, and are read once at startup. The dump adds composed names
+such as barrels and recipe amounts. `Icons:Language` picks the language by its folder name under `locale/`, `en` by
+default. Where no name is known the internal one is shown, and the search always finds both.
 
 ## Build and run
 
@@ -222,6 +263,7 @@ collector has already filled — no RCON round trip, no tick spent per question.
 | `get_resource_patches` | Ore patch by patch: centre, remaining, depletion, drills — the answer to "when do I need a new outpost". |
 | `get_pollution_and_threat` | Evolution with its breakdown, pollution produced against absorbed, buildings lost. |
 | `get_snapshot` | Raw job payload — the escape hatch for anything without its own tool. |
+| `get_blueprint_reports` | Blocks the user reported as badly laid out: settings, result and note, to improve the generator. |
 | `set_research` ⚠️ | The one writing tool. Off unless `Mcp:AllowWriteTools` is set, and it needs RCON. |
 
 Two rules shape every answer: lists are capped and say so (`truncated`, `total_available`), and

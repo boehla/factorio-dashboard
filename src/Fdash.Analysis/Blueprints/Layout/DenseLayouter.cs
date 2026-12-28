@@ -136,7 +136,7 @@ internal sealed class DenseLayouter {
         if(patterns.Count == 0) count("crowded_aisle");
         // Beim allerersten Aufruf laedt das System hier noch Programmteile nach, das soll der Suche nicht fehlen.
         clock.Restart();
-        int top = request.Machines ?? Math.Min(request.AtMost, supplied());
+        int top = request.Machines ?? Math.Min(Math.Min(request.AtMost, supplied()), roomFor());
         List<Candidate> all = patterns.SelectMany(columns).ToList();
         LayoutResult? best = request.Machines != null ? first(all, top) : most(all, top);
         cancel.ThrowIfCancellationRequested();
@@ -158,6 +158,23 @@ internal sealed class DenseLayouter {
         bool enough(int n) => StationBlockBuilder.Holds(wares.Where(w => !w.Fluid).Sum(w => (int)Math.Ceiling(n * w.PerMachine / parts.StationPerSecond - 1e-6)),
             wares.Count(w => w.Fluid), request.CellsHigh);
         int low = 1, high = 4000;
+        while(high - low > 1) {
+            int middle = (low + high) / 2;
+            if(enough(middle)) low = middle;
+            else high = middle;
+        }
+        return low;
+    }
+
+    /// <summary>Fuer mehr Maschinen reicht die Flaeche nicht, wenn auch noch alle Anlagen hinein muessen.</summary>
+    private int roomFor() {
+        if(request.Plants == null) return int.MaxValue;
+        Dictionary<string, List<double>> none = new Dictionary<string, List<double>>();
+        int field = (width - 2 * margin) * (height - 2 * margin), own = main.Views.Min(v => v.Width * v.Height);
+        bool enough(int n) => request.Plants(n, none).Sum(o => o.Count * o.Shapes.Min(s => s.Width * s.Height)) + n * own <= field;
+        int low = 1, high = 2;
+        // Von unten her, denn grosse Anlagen sind aufwendig zu zeichnen.
+        while(enough(high)) (low, high) = (high, high * 2);
         while(high - low > 1) {
             int middle = (low + high) / 2;
             if(enough(middle)) low = middle;
@@ -221,7 +238,7 @@ internal sealed class DenseLayouter {
         // Nur geschaetzt; beim Auszaehlen koennen es auch mehr werden.
         int highest = Math.Min(top, all.Max(c => c.Capacity));
         SortedDictionary<int, PriorityQueue<Candidate, (int, int)>> open = new SortedDictionary<int, PriorityQueue<Candidate, (int, int)>>();
-        foreach(double part in new[] { 1, 0.75, 0.5, 0.3, 0.15 }) {
+        foreach(double part in request.Plants == null ? new[] { 1, 0.75, 0.5, 0.3, 0.15 } : new[] { 1, 0.6, 0.35, 0.2, 0.1 }) {
             int target = part == 1 ? top : (int)Math.Ceiling(highest * part);
             if(!open.ContainsKey(target)) open[target] = queueFor(all, target);
         }
@@ -291,7 +308,7 @@ internal sealed class DenseLayouter {
             count("belt_limit");
             yield break;
         }
-        (int rows, int aisleWidth) = aisles.Measure(p);
+        (int rows, int aisleWidth) = aisles.Measure(p, longest);
         int right = width - margin - 1, rough = height - 2 * margin - 30;
         // Auch wenn alles auf einen Belt passt, braucht jede Ware ihre Spur nach oben.
         int least = 1 + p.Plan.Lines.Count + main.Wares.Count(w => w.Fluid);
@@ -541,9 +558,9 @@ internal sealed class DenseLayouter {
                     carried += load;
                     at++;
                 }
-                if(!w.Station && !line.Output && stop > 0) {
-                    // Was der Block selbst herstellt, kommt aus einer einzigen Anlage.
-                    count("too_many_stations");
+                if(w.Scarce && stop > 0) {
+                    // Durch die Anlage einer Rueckkopplung faehrt das Produkt durch, davon kann es nur eine geben.
+                    count("belt_limit");
                     return null;
                 }
                 if(w.Station) (line.Output ? outputs : inputs).AddRange(Enumerable.Range(0, stop + 1).Select(i => new Stop(w, i)));
@@ -578,8 +595,8 @@ internal sealed class DenseLayouter {
         public List<List<Tile>> Poles { get; } = new List<List<Tile>>();
         /// <summary>Masten, neben die noch eine Lampe gehoert.</summary>
         public List<Tile> Unlit { get; } = new List<Tile>();
-        /// <summary>Wo eine Anlage ein Item ausgibt.</summary>
-        public Dictionary<string, Crossing> Made { get; } = new Dictionary<string, Crossing>();
+        /// <summary>Wo eine Anlage ein Item ausgibt; braucht eine Ware mehrere Anlagen, zaehlt die Nummer sie durch.</summary>
+        public Dictionary<(string Item, int Index), Crossing> Made { get; } = new Dictionary<(string, int), Crossing>();
         public List<Ring> Rings { get; } = new List<Ring>();
         /// <summary>Wo das Produkt in die Anlage faehrt, die sich davon bedient.</summary>
         public BeltGoal? Feedback { get; set; }
@@ -623,8 +640,9 @@ internal sealed class DenseLayouter {
             net.Ports.Add(new List<Crossing> { new Crossing(t.At, Dir.East) });
             router.OwnEdge(t.At, Dir.East, net.Id);
         }
+        int number = 0;
         foreach(Band b in c.Bands) {
-            if(!place(b, site)) {
+            if(!place(b, site, ref number)) {
                 count("no_space");
                 return null;
             }
@@ -657,7 +675,9 @@ internal sealed class DenseLayouter {
         }
         foreach(Tile t in relays) site.Result.Entities.Add(LayoutTools.Single(parts.Pole, t, 0));
         site.Nets.RemoveAll(n => n.Empty);
-        if(!router.Route(site.Nets, 60, () => clock.Elapsed > limit || cancel.IsCancellationRequested || c.Machines <= floor)) {
+        // Sonst verbraucht ein aussichtsloser Versuch die Zeit aller anderen.
+        TimeSpan until = request.Machines == null && request.Plants != null ? clock.Elapsed + limit / 6 : limit;
+        if(!router.Route(site.Nets, 60, () => clock.Elapsed > until || clock.Elapsed > limit || cancel.IsCancellationRequested || c.Machines <= floor)) {
             count("no_route");
             count("stuck " + router.Stuck);
             // Ein Produkt-Belt fand keine Auffahrt auf die richtige Spur: noch einmal mit nur einer.
@@ -670,7 +690,8 @@ internal sealed class DenseLayouter {
     }
 
     /// <summary>Setzt Maschinen und fertige Gaenge eines Stapels; false, wenn dort schon etwas steht.</summary>
-    private bool place(Band b, Site site) {
+    /// <param name="number">Zaehlt die Maschinen durch, siehe <see cref="MachineSlot"/>.</param>
+    private bool place(Band b, Site site, ref int number) {
         Router router = site.Router;
         List<Tile> area = new List<Tile>();
         for(int i = 0; i < b.Aisles.Count; i++) {
@@ -689,6 +710,8 @@ internal sealed class DenseLayouter {
         foreach(Tile t in area) router.Block(t);
 
         for(int r = 0; r < b.Rows.Count; r++) {
+            // Die unterste Reihe liegt den Stationen am naechsten, mit ihr faengt ein Teilausbau an.
+            int below = number + b.Rows.Skip(r + 1).Sum();
             MachineView view = b.Pattern.Views[b.SideOf(r)];
             int towards = Dir.Opposite(b.Along);
             for(int m = 0; m < b.Rows[r]; m++) {
@@ -696,7 +719,8 @@ internal sealed class DenseLayouter {
                 JsonObject extra = b.Pattern.Step.MachineExtra?.DeepClone().AsObject() ?? new JsonObject();
                 if(b.Pattern.Step.Recipe != null) extra["recipe"] = b.Pattern.Step.Recipe;
                 if(view.Mirror) extra["mirror"] = true;
-                site.Result.Entities.Add(new LayoutEntity(b.Pattern.Step.Building, corner.X + view.Width / 2.0, corner.Y + view.Height / 2.0, view.Direction * 4, extra));
+                site.Result.Entities.Add(new LayoutEntity(b.Pattern.Step.Building, corner.X + view.Width / 2.0, corner.Y + view.Height / 2.0, view.Direction * 4, extra,
+                    new MachineSlot(null, below + (b.Along == Dir.West ? b.Rows[r] - 1 - m : m), view.Width, view.Height)));
                 bool first = b.Along == Dir.West ? m == b.Rows[r] - 1 : m == 0;
                 HashSet<int> chained = new HashSet<int>();
                 foreach(MachinePort p in view.Ports) {
@@ -714,6 +738,7 @@ internal sealed class DenseLayouter {
                 }
             }
         }
+        number += b.Rows.Sum();
         foreach((Aisle aisle, int top) in b.Aisles) {
             Tile move(Tile t) => new Tile(t.X + b.Edge, t.Y + b.Top + top);
             foreach(LayoutEntity e in aisle.Entities) site.Result.Entities.Add(e with { X = e.X + b.Edge, Y = e.Y + b.Top + top });
@@ -867,7 +892,7 @@ internal sealed class DenseLayouter {
             }
             List<Trunk> pair = group.ToList();
             column = Math.Max(column, inlet.X + 2 + pair.Count);
-            if(site.Feedback != null && site.Made.TryGetValue(group.Key.Ware.Name, out Crossing rest)) {
+            if(site.Feedback != null && site.Made.TryGetValue((group.Key.Ware.Name, 0), out Crossing rest)) {
                 // Das Produkt kommt erst an der Anlage vorbei, die es braucht, und dann zur Station.
                 if(pair.Count > 1 || group.Key.Stop > 0) return false;
                 site.Net(keyOf(pair[0]), NetKind.BeltMerge).Goals.Add(site.Feedback.Value);
@@ -886,7 +911,7 @@ internal sealed class DenseLayouter {
             site.Net(keyOf(pair[0]), NetKind.BeltMerge).Goals.Add(new BeltGoal(at, 1 << Dir.North));
         }
 
-        Crossing origin(LayoutWare w, Trunk t) => w.Made ? site.Made[w.Name] : new Crossing(terminal(w, t.StopOf[w]), Dir.East);
+        Crossing origin(LayoutWare w, Trunk t) => w.Made ? site.Made[(w.Name, t.StopOf[w])] : new Crossing(terminal(w, t.StopOf[w]), Dir.East);
         foreach(Trunk t in flow.Trunks.Where(t => !t.Line.Output).OrderBy(t => origin(t.Line.Wares[0], t).At.Y).ToList()) {
             Net net = site.Net(keyOf(t), NetKind.BeltFan);
             Net feed(LayoutWare w) {
@@ -931,16 +956,20 @@ internal sealed class DenseLayouter {
         if(request.Plants == null) return true;
         Router router = site.Router;
         // Belts sollen zum untersten Gang, denn das Produkt faehrt ohnehin nach unten; Rohre zum naechstbesten.
-        IEnumerable<Tile> beltOf(string item) => flow.Trunks.Where(t => t.Line.Wares.Any(w => w.Name == item)).SelectMany(t => t.Ends)
+        IEnumerable<Tile> beltOf(string item, int index) => flow.Trunks.Where(t => t.Line.Wares.Any(w => w.Name == item && (!w.Made || t.StopOf[w] == index))).SelectMany(t => t.Ends)
             .OrderByDescending(e => e.Y).Select(e => new Tile(e.Belt.End.X + e.Band.Edge, e.Y)).Take(1);
-        foreach(PlantOrder order in request.Plants(c.Machines)) {
+        foreach(LayoutWare w in main.Wares.Where(w => w.Made && !w.Fluid)) {
+            site.Result.Shares[w.Name] = flow.Trunks.Where(t => t.StopOf.ContainsKey(w)).GroupBy(t => t.StopOf[w]).OrderBy(g => g.Key)
+                .Select(g => g.Sum(t => t.Ends.Sum(x => x.Served)) * w.PerMachine).ToList();
+        }
+        foreach(PlantOrder order in request.Plants(c.Machines, site.Result.Shares)) {
             for(int n = 0; n < order.Count; n++) {
                 Dictionary<string, int[,]?> near = new Dictionary<string, int[,]?>();
                 foreach(PlantPipe p in order.Shapes[0].Pipes) {
                     IEnumerable<Tile> ports = site.Net("request:" + p.Fluid, NetKind.Pipe).Ports.Select(x => x[0].At);
                     near[p.Fluid] = LayoutTools.Distances(router, c.Spread ? ports : ports.TakeLast(1));
                 }
-                foreach(PlantBelt b in order.Shapes[0].Belts) near[b.Item] = LayoutTools.Distances(router, beltOf(b.Item));
+                foreach(PlantBelt b in order.Shapes[0].Belts) near[b.Item] = LayoutTools.Distances(router, beltOf(b.Item, order.Index));
                 (Plant Plant, Tile At)? spot = LayoutTools.FindSpot(router, order.Shapes, site.KeepFree, (plant, at) => {
                     int right = at.X + plant.Width, bottom = at.Y + plant.Height;
                     if(bottom > ground.TopLimit && right > leftOfStations && at.X <= rightOfStations) return null;
@@ -951,17 +980,20 @@ internal sealed class DenseLayouter {
                     return cost;
                 });
                 if(spot == null) return false;
-                place(spot.Value.Plant, spot.Value.At, site);
+                place(spot.Value.Plant, spot.Value.At, order, n, site);
             }
         }
         return true;
     }
 
-    private static void place(Plant plant, Tile corner, Site site) {
+    private static void place(Plant plant, Tile corner, PlantOrder order, int number, Site site) {
         Router router = site.Router;
         Tile move(Tile t) => new Tile(t.X + corner.X, t.Y + corner.Y);
         foreach(Tile t in plant.Tiles) router.Block(move(t));
-        foreach(LayoutEntity e in plant.Entities) site.Result.Entities.Add(e with { X = e.X + corner.X, Y = e.Y + corner.Y });
+        foreach(LayoutEntity e in plant.Entities) {
+            MachineSlot? slot = e.Machine == null ? null : e.Machine with { Ware = order.Ware, Number = e.Machine.Number + number };
+            site.Result.Entities.Add(e with { X = e.X + corner.X, Y = e.Y + corner.Y, Machine = slot });
+        }
         site.Poles.Add(plant.Poles.Select(move).ToList());
         site.Unlit.AddRange(plant.Poles.Select(move));
         foreach(PlantPipe p in plant.Pipes) {
@@ -973,7 +1005,7 @@ internal sealed class DenseLayouter {
         }
         foreach(Crossing a in plant.Closed) router.ForbidEdge(move(a.At), a.Dir);
         foreach(PlantBelt b in plant.Belts) {
-            site.Made[b.Item] = new Crossing(move(b.Out.At), b.Out.Dir);
+            site.Made[(b.Item, order.Index)] = new Crossing(move(b.Out.At), b.Out.Dir);
             site.KeepFree.Add(move(b.Out.At));
             if(b.In == null) continue;
             site.Feedback = BeltGoal.Into(move(b.In.Value.At), b.In.Value.Dir);

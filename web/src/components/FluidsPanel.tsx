@@ -1,5 +1,6 @@
 import { Panel, Bar, statusColor } from "./Panel";
 import { ItemIcon } from "./ItemIcon";
+import { itemName } from "../lib/names";
 
 // Fluidtanks je Fluid. Auf Pyanodons ist die Gasbilanz die halbe Diagnose:
 // ein voller Tank heisst "der Abnehmer fehlt", ein leerer "der Erzeuger fehlt".
@@ -57,7 +58,7 @@ export function FluidsPanel({ data, production }: { data: any; production: any }
 
       {shown.map(f => (
         <div key={f.name} className="grid grid-cols-[minmax(7rem,1fr)_5rem_1fr_auto] gap-2 items-center text-sm">
-          <span className="truncate"><ItemIcon name={f.name} size={16} />{f.name}</span>
+          <span className="truncate"><ItemIcon name={f.name} size={16} />{itemName(f.name)}</span>
           <span className="text-gray-400 tabular-nums text-right">{fmt(f.amount)}</span>
           {/* Voll ist hier das Warnsignal, nicht das Ziel — daher invertiert. */}
           <Bar pct={f.fill} color={statusColor(f.fill, 0.85, 0.95, true)} />

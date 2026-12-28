@@ -16,7 +16,7 @@ public static class IngredientSources {
 }
 
 /// <summary>Maschinen, die im Block eine Zutat herstellen.</summary>
-public sealed record SiteMachines(string Item, string Recipe, string Building, int Count);
+public sealed record SiteMachines(string Item, string Recipe, string Building, int Count, int Width, int Height);
 
 /// <summary>
 /// Vorrat, mit dem eine Rueckkopplung anlaeuft: So viel vom Produkt liegt als Bestellung in jedem dieser Gebaeude,
@@ -158,9 +158,10 @@ internal sealed class SiteProduction {
         } else if(step.Fluid) {
             list = PlantSketch.Alone(parts, step.Machine);
         } else {
+            (InserterKind hand, int hands) = this.hands(step);
             PlantMachine machine = step.Feedback && stock > 0
                 ? step.Machine with { Extra = ProductionCatalog.WithStock(step.Machine.Extra, product, stock) } : step.Machine;
-            list = PlantSketch.Bank(parts, machine, machines, step.Feedback ? product : null, step.Ware);
+            list = PlantSketch.Bank(parts, machine, machines, step.Feedback ? product : null, step.Ware, hand.Name, hands);
         }
         shapes[(step.Ware + "|" + step.Recipe.Name, step.Fluid ? 0 : machines)] = list;
         return list;
@@ -170,10 +171,18 @@ internal sealed class SiteProduction {
     private static double passed(Step step) => Math.Min(step.Feeder!.PerSecond, itemsFor(step, step.PerSecond));
 
     private (InserterKind Kind, int Count) hands(Step step) {
-        double load = passed(step);
+        // Neben einer Rueckkopplung ist nur fuer einen einfachen Platz.
+        if(step.Feedback) return (parts.Inserter, 1);
+        double load = step.Feeder == null ? step.PerSecond : passed(step);
         // Von Maschine zu Maschine geht es etwas schneller als vom Belt, knapp soll es trotzdem nicht sein.
         int count(InserterKind k) => Math.Max(1, (int)Math.Ceiling(load / (k.PerSecond * 0.95) - 1e-6));
         return parts.FastInserter != null && count(parts.Inserter) > 1 ? (parts.FastInserter, count(parts.FastInserter)) : (parts.Inserter, count(parts.Inserter));
+    }
+
+    /// <summary>Was die Inserter einer Maschine der Bank auf den Belt legen.</summary>
+    private double handing(Step step) {
+        (InserterKind kind, int count) = hands(step);
+        return kind.PerSecond * count;
     }
 
     private static double itemsFor(Step step, double perSecond) =>
@@ -181,7 +190,7 @@ internal sealed class SiteProduction {
 
     /// <summary>Was eine Anlage des Schritts schafft; bei Items eine Maschine der Bank.</summary>
     private double capacity(Step step) =>
-        step.Feeder == null ? step.PerSecond : step.PerSecond * Math.Min(1, passed(step) / itemsFor(step, step.PerSecond));
+        step.Feeder == null ? step.Fluid ? step.PerSecond : Math.Min(step.PerSecond, handing(step)) : step.PerSecond * Math.Min(1, passed(step) / itemsFor(step, step.PerSecond));
 
     /// <summary>Bedarf aller Schritte, wenn das Hauptrezept auf so vielen Maschinen laeuft; Verbraucher vor ihren Lieferanten.</summary>
     private List<(Step Step, double PerSecond)> loads(int machines) {
@@ -206,12 +215,14 @@ internal sealed class SiteProduction {
     }
 
     /// <summary>Anlagen fuer so viele Maschinen des Hauptrezepts, die groessten zuerst.</summary>
-    public List<PlantOrder> OrdersFor(int machines) {
+    /// <param name="shares">Siehe <see cref="LayoutResult.Shares"/>.</param>
+    public List<PlantOrder> OrdersFor(int machines, IReadOnlyDictionary<string, List<double>> shares) {
         List<PlantOrder> orders = new List<PlantOrder>();
         lock(shapes) {
             foreach((Step step, double load) in loads(machines)) {
-                int count = countFor(step, load);
-                orders.Add(step.Fluid ? new PlantOrder(shape(step, 0), count) : new PlantOrder(shape(step, count), 1));
+                List<int> counts = countsFor(step, load, shares);
+                if(step.Fluid) orders.Add(new PlantOrder(step.Ware, shape(step, 0), counts[0]));
+                else orders.AddRange(counts.Select((n, i) => new PlantOrder(step.Ware, shape(step, n), 1, i)));
             }
         }
         return orders.OrderByDescending(o => o.Shapes[0].Width * o.Shapes[0].Height).ToList();
@@ -219,16 +230,25 @@ internal sealed class SiteProduction {
 
     private int countFor(Step step, double load) => Math.Max(1, (int)Math.Ceiling(load * margin / capacity(step) - 1e-6));
 
+    /// <summary>Maschinen je Anlage; Fluids kommen alle in dasselbe Rohrnetz und zaehlen als eine.</summary>
+    private List<int> countsFor(Step step, double load, IReadOnlyDictionary<string, List<double>> shares) =>
+        !step.Fluid && shares.TryGetValue(step.Ware, out List<double>? each) ? each.Select(l => countFor(step, l)).ToList() : new List<int> { countFor(step, load) };
+
+    /// <summary>So viele Maschinen je Ware genuegen fuer diese Zahl des Hauptrezepts; Zubringer zaehlen nicht extra.</summary>
+    /// <param name="shares">Was hier steht, haengt an bestimmten Reihen und fehlt deshalb im Ergebnis.</param>
+    public Dictionary<string, int> CountsFor(int machines, IReadOnlyDictionary<string, List<double>> shares) =>
+        loads(machines).Where(l => !shares.ContainsKey(l.Step.Ware)).ToDictionary(l => l.Step.Ware, l => countFor(l.Step, l.PerSecond), StringComparer.Ordinal);
+
     /// <summary>So viel vom Produkt geht je Sekunde in die Rueckkopplung.</summary>
     public double FeedbackFor(int machines) => loads(machines).Where(l => l.Step.Feedback).Sum(l => itemsFor(l.Step, l.PerSecond));
 
-    public (List<SiteMachines> Machines, double PowerW) Describe(int machines) {
+    public (List<SiteMachines> Machines, double PowerW) Describe(int machines, IReadOnlyDictionary<string, List<double>> shares) {
         List<SiteMachines> list = new List<SiteMachines>();
         double power = 0;
         foreach((Step step, double load) in loads(machines)) {
-            int count = countFor(step, load);
+            int count = countsFor(step, load, shares).Sum();
             foreach(Step s in step.Feeder == null ? new[] { step } : new[] { step, step.Feeder }) {
-                list.Add(new SiteMachines(s.Ware, s.Recipe.Name, s.Building.Name, count));
+                list.Add(new SiteMachines(s.Ware, s.Recipe.Name, s.Building.Name, count, s.Building.Width, s.Building.Height));
                 power += s.Building.PowerW * count;
             }
         }

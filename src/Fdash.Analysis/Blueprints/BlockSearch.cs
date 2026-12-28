@@ -45,6 +45,7 @@ internal sealed class BlockSearch {
     /// <summary>Genau so viele Maschinen; geht das nicht, nennt der Plan die groesste Zahl, die ginge.</summary>
     public ProductionBlock Exactly(int machines) {
         ProductionBlock first = create(machines, null, 1);
+        if(first.DenseOnly) classic = false;
         if(classic ? solveClassic(first, classicLimit) : solveDense(first, false, patience(first))) return first;
         string building = first.Plan.Building, failure = first.Plan.Failure ?? "";
         if(classic && (sizeFailures.Contains(failure) || failure is "too_many_solids" or "inserter_limit")) {
@@ -70,10 +71,11 @@ internal sealed class BlockSearch {
     /// <param name="ceiling">Mehr werden nicht versucht.</param>
     public ProductionBlock Most(int ceiling) {
         ProductionBlock first = create(1, null, 1);
+        if(first.DenseOnly) classic = false;
         if(solveDense(first, true, patience(first)) && !single) return first;
         string building = first.Plan.Building, failure = first.Result != null ? "" : first.Plan.Failure ?? "";
         clock.Restart();
-        if(single && first.Result == null && !solveClassic(create(1, building, 1), searchLimit)) classic = false;
+        if(classic && first.Result == null && !solveClassic(create(1, building, 1), searchLimit)) classic = false;
         bool crowded = first.Result == null && isCrowded(building, failure);
         ProductionBlock? best = largest(building, ceiling, crowded, first.Result != null ? first : null);
         return best ?? otherBuilding(failure, b => {
@@ -100,9 +102,11 @@ internal sealed class BlockSearch {
         failure == "inserter_limit" || failure == "belt_limit" && !solve(create(1, building, 1), false, searchLimit);
 
     private ProductionBlock? slower(int machines, string building, bool most = false) {
-        for(double load = 0.8; load > 0.15 && clock.Elapsed < searchLimit; load *= 0.8) {
+        TimeSpan limit = searchLimit;
+        for(double load = 0.8; load > 0.15 && clock.Elapsed < limit; load *= 0.8) {
             ProductionBlock b = create(machines, building, load);
-            if(solve(b, most, searchLimit - clock.Elapsed)) return b;
+            if(b.HasPlants && !classic) limit = plantLimit;
+            if(solve(b, most, limit - clock.Elapsed)) return b;
         }
         return null;
     }

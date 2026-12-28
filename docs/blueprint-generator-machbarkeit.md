@@ -5,7 +5,8 @@ Untersucht auf einer isolierten Kopie des Saves.
 
 **Stufe 1 und Stufe 2 sind eingebaut** (Mod ab 0.5.0 bzw. 0.6.0): Knopf „Blueprint“ in der Bauliste, Code in
 `src/Fdash.Analysis/Blueprints`. Der Text in den Abschnitten 1 bis 7 ist der Stand der Untersuchung davor. Was seitdem
-entschieden und geprüft wurde, steht in Abschnitt 8 (Stufe 1) und Abschnitt 9 (Stufe 2).
+entschieden und geprüft wurde, steht in Abschnitt 8 (Stufe 1) und Abschnitt 9 (Stufe 2). Ganze Rezeptketten in einem
+Block beschreibt Abschnitt 12.
 
 ## Kurzfassung
 
@@ -27,7 +28,8 @@ Begriffe: **Lieferstation** = `[…][virtual-signal=signal-input]` (Produkt geht
 
 ### 1.1 Blockmaß und Raster
 
-- Eine Zelle ist **128 × 128 Tiles** (4 × 4 Chunks) und liegt auf Vielfachen von 128, ausgerichtet an (0, 0).
+- Eine Zelle ist **128 × 128 Tiles** (4 × 4 Chunks). Die meisten liegen auf Vielfachen von 128, ausgerichtet an (0, 0),
+  42 Zellen mit Ring sind in x oder y um 64 versetzt. Blueprints rasten deshalb alle 64 Tiles ein.
 - Jede Zelle hat ihren eigenen Gleisring, 5 Tiles innerhalb der Zellkante (relativ bei 5 und 123). Mit dem Ring
   der Nachbarzelle ergibt das ein Doppelgleis mit 10 Tiles Abstand.
 - Alle Maße unten sind relativ zur linken oberen Zellecke.
@@ -302,7 +304,8 @@ den Beweis-String identisch neu (Aufruf aus diesem Ordner).
    `New[…]`-Vorrat?
 2. **Produktzug:** Weglassen, solange niemand das Produkt abnimmt? (Empfehlung: ja)
 3. **Doppelte Stationen:** Ab welchem Bedarf baust du zwei Stationen für dieselbe Zutat, wie bei Stone Wool? Und wann
-   Zuglimit 2?
+   Zuglimit 2? (Limit umgesetzt: je Ware 1 oder 2 Züge wählbar, das Zuglimit ist gleich hoch. Der zweite wartet hinter dem
+   ersten vor dessen Signal, Lage an wartenden Zügen im Save gemessen. 46 von 300 Abnahmestationen haben Limit 2.)
 4. **Halbblöcke:** Reicht für den Anfang der Vollblock, oder sollen die Halbblöcke gleich mit?
 5. **Gleisring:** Liegt der Ring immer schon, oder soll er wahlweise mit in den Blueprint?
 6. **Stufe 2:** Wäre ein Generator für etwa ein Drittel der Items nützlich genug, oder reichen Stationen plus eine
@@ -433,6 +436,10 @@ weitere Zutaten von außen auskommen und alles erforscht ist:
 - Ketten wie Schlamm aus Erde und Wasser,
 - Zutaten aus dem Produkt selbst, etwa Setzlinge aus Schwamm.
 
+Eine Anlage für ein Item hat nur einen Belt. Braucht der Block mehr, stellt er mehrere auf, und jede versorgt ihre eigenen
+Reihen. Bei Sand aus Erde und Wasser passen so 8 statt 2 Washer in eine Zelle. Ein Erd-Extraktor macht 2/s, das schafft
+kein einfacher Inserter: Dort steht ein schneller, oder es sind zwei einfache. Eine Rückkopplung bleibt bei einer Anlage.
+
 Bei so einer Rückkopplung fährt der Belt mit der knappen Zutat als eine Schlange durch alle Gänge. Mit Splittern bekam
 im Test ein Teil der Maschinen nie etwas ab. Zum Anfahren liegt in den Maschinen der Rückkopplung eine Bestellung
 über ein paar Stück vom Produkt, die Bauroboter bringen sie wie Module.
@@ -457,6 +464,13 @@ Platz. Hat ein Rezept mehr, fahren sie gemischt im Kreis:
 
 - Lampen neben den Masten, ganz am Ende des Blueprints, und nur wo Platz ist.
 - Treibstoff und Menge je Lok sind einmal für alle Blueprints einstellbar. Ohne Angabe gilt, womit die Züge schon fahren.
+- An jeder Lieferstation (`signal-input`) steht links neben der Haltestelle über dem Signal eine grüne Lampe. Sie leuchtet
+  bei `T > 0`, also sobald eine volle Ladung bereitliegt und ein Zug kommen darf. Übernommen aus dem Save, dort haben sie
+  59 Stationen genauso. Auf der Save-Kopie geprüft, je eine Item- und eine Fluid-Station: leer aus, voll an.
+- Die letzte Auswahl gilt je Ware und Oberfläche beim nächsten Blueprint wieder: Herkunft, Nebenprodukt, Stationsname und
+  (ohne Maschinen) das Häkchen. Der Server speichert sie. Geht sie in einem Block nicht, etwa weil die Temperatur nicht
+  passt, gilt dort die übliche Vorauswahl. Wer eine Ware als on-site markiert oder die Markierung entfernt, löscht damit
+  ihre gemerkte Herkunft.
 
 **Ergebnis**, je so viele Maschinen wie möglich:
 
@@ -473,3 +487,107 @@ Zeitgrenze, auf einem langsameren Rechner kommen ein paar Maschinen weniger hera
 
 Nicht berücksichtigt sind die TURD-Entscheidungen von Pyanodons. Das Spiel wendet sie über ein verstecktes Beacon an, der
 Mod exportiert sie nicht. Im Save laufen die `creature-chamber` deshalb 10 % langsamer als im Dialog angegeben.
+
+## 11. Teilausbau, nur Stationen, Meldungen
+
+- **Teilausbau:** Die Suche läuft unter einem Zeitlimit und findet nicht jedes Mal dieselbe Anordnung. Deshalb entstehen
+  erster Ausbau und Vollausbau aus derselben Lösung, und der Vollausbau wird gespeichert, sobald der erste kopiert oder
+  gesendet ist (Tabelle `saved_blueprints`, Art `expansion`). Weggelassen werden Maschinen samt ihren Insertern, sonst
+  legten die Inserter Ware auf den Boden. Gesetzt wird immer ab dem Hauptstrang, weil manche Fluide durch die Maschinen
+  hindurch zur nächsten fließen. Eigene Anlagen für Zutaten schrumpfen mit, außer verschiedene Anlagen speisen
+  verschiedene Reihen. Der Vollausbau bringt keine Züge mit, sonst kämen sie doppelt.
+- **Nur Stationen:** Die Zahl der Haltestellen richtet sich nach der Zahl der Maschinen, samt Brennstoff und Asche. Alles
+  kommt und geht mit dem Zug.
+- **Meldungen:** Art `report` in derselben Tabelle, mit Anfrage, den wirklich benutzten Einstellungen (auch der gemerkten
+  Auswahl) und dem Ergebnis. Lesen mit dem MCP-Tool `get_blueprint_reports`, nachrechnen mit
+  `POST /api/supply-chain/blueprint/saved/{id}/replan`.
+
+## 12. Ganze Ketten in einem Block
+
+Seit 28.12.2026 baut der Generator auch mehrere Rezepte hintereinander, vom Rohstoff bis zum Ziel. Im Blueprint-Fenster
+steht dafür neben dem Rezept die Auswahl „ganze Kette ab …“, dazu die Menge je Minute oder „so viel wie möglich“.
+Code: `ChainPlan.cs` (Rezepte und Mengen), `Layout/ChainLayouter.cs` (Anordnung), `StationBlockPlanner.Chain.cs`.
+
+**Rezepte**
+
+- Je Zwischenware ein Rezept, das ergiebigste unter den erforschten. Neue Forschung ändert den Block von allein.
+- Rückläufe wie `ti-rejects` rechnet er mit ein: Der Ausschuss geht zurück in die Kette und zählt zum Ziel.
+- Zur Auswahl stehen nur Rohstoffe, von denen aus mindestens zwei Schritte zum Ziel führen.
+
+**Aufbau: ein Ringband je Linie**
+
+- Der Belt fährt zwischen zwei Maschinenreihen hin und unter der unteren zurück. Jede Maschine nimmt ihre Zutat herunter
+  und legt ihre Produkte wieder auf. Splitter mit Filter holen am rechten Ende heraus, was fertig ist.
+- Eine Linie nimmt höchstens 6,75 Rohstoff/s auf (45 % eines gelben Belts). Eine Station schafft rund 13,4/s, das sind
+  zwei Linien.
+- Nebenprodukte, die im Netz schon fahren, bekommen eine Station, der Überschuss wird verbrannt. Alles andere und alles
+  unter 5 % der Menge wird verbrannt. Reicht der Platz für die Stationen nicht, wird jedes Nebenprodukt verbrannt.
+  Im Fenster lässt sich das je Ware ändern.
+
+**Gegen Verstopfung**
+
+Vor der Auffahrt des Rohstoffs liegen drei Belts mit je einer Bedingung:
+
+1. höchstens 75 % des Rings belegt, alles zusammengezählt,
+2. höchstens 35 % davon Rohstoff,
+3. ein Takt von 120 Ticks, der nur so viel durchlässt, wie die Maschinen brauchen.
+
+Der Takt ist entscheidend. Ohne ihn fuhr das Erz als dichter Pulk auf: Daneben konnte keine Maschine ablegen, danach
+fehlte es bis zur nächsten Runde. Der Antimon-Block kam so auf 36 %, mit Takt auf 99 %. Weitere Zutaten von außen, etwa
+Kalkstein, haben ihren eigenen Takt und ihre eigene Grenze.
+
+**Gemessen** in einer eigenen Factorio-Instanz, 10 Minuten nach einer Stunde Dauerbetrieb:
+
+| Kette | Maschinen | geplant/min | gemessen |
+|---|---|---|---|
+| `antimonium-ore` → `sb-grade-04` | 38 | 589 | 99 % |
+| `copper-ore` → `grade-4-copper` | 42 | 173 | 104 % |
+| `iron-ore` → `unslimed-iron`, Wasser aus eigenen Pumpen | 34 | 42,9 | 102 % |
+| `ore-titanium` → `titanium-plate`, Rezepte vom 28.12.2026 | 30 | 154 | 103 % |
+| `ore-titanium` → `titanium-plate`, mit `titanium-mk02` | 19 | 293 | 99 % |
+| `ore-titanium` → `molten-titanium`, mit `titanium-mk02` | 23 | 2128 | 93 % (ohne Dauerbetrieb) |
+
+Störungen:
+
+- **Ziel 20 Minuten voll** (alle sechs): Der Block bleibt stehen und läuft nach dem Freigeben in ein bis zwei Minuten
+  wieder an.
+- **Nebenprodukt 20 Minuten nicht abgeholt** (die ersten vier, `tailings` aus dem Eisen-Block auch als Station): Kein
+  Einfluss auf das Ziel, der Überschuss wird vernichtet.
+- **15 Minuten kein Erz** (alle sechs): Danach fünf bis acht Minuten bis zur vollen Menge. Der Titan-Block mit
+  `titanium-mk02` kam dabei nicht zum Stillstand, er zehrte von seinen Vorräten.
+
+**Grenzen**
+
+- Züge fuhren im Test nicht, Waggons wurden per Skript gefüllt und geleert.
+- `antimonium-ore` und `ore-titanium` haben am 28.12.2026 noch keine Lieferstation, für Titan mit `titanium-mk02` fehlen
+  auch `mibc` und `limestone`.
+- Eine fremde Ware auf dem Ring kommt nie wieder herunter.
+- Der Knopf „Testen“ und der Teilausbau gelten nicht für Ketten.
+- Ketten mit mehreren festen Zutaten von außen bleiben zurück: `coal` → `coal-gas` (dazu `copper-plate` und `raw-coal`)
+  schafft in 1×1 nur 31 %, in 1×2 75 % und in 2×1 35 bis 59 % der geplanten Menge. Die Zutaten stauen sich auf dem Ring.
+
+**Mehrere Zellen**
+
+Auch Ketten gehen in 1×2, 2×1 und 2×2 Zellen. Der Generator verteilt die Menge dann auf bis zu sechs Linien. Die liegen
+über den Stationen, in einem breiten Block bis zum rechten Rand oder ganz in der rechten Zelle über deren volle Höhe.
+Bei „so viel wie möglich“ sucht er die größte Menge durch Halbieren in Schritten von 5 %.
+
+Die Grenze bleibt eine einzige Rohstoff-Station (rund 13,4/s). Von 88 Ketten wurden 63 gerechnet, 47 davon lasten sie schon
+in einer Zelle aus und haben von mehr Platz nichts. Gewinn gibt es bei Ketten mit vielen Maschinen:
+
+| Kette | 1×1 | 1×2 | 2×1 | 2×2 |
+|---|---|---|---|---|
+| `ore-tin` → `phytoplankton` | 13 % | 85 % | 95–100 % | 100 % |
+| `rare-earth-ore` → `bhoddos-spore` | 28 % | 70 % | 70 % | 65 % |
+| `antimonium-ore` → `sb-grade-03` | 50 % | 80 % | 80 % | 80 % |
+| `raw-coal` → `ash` | passt nicht | 30 % | 25 % | 30 % |
+
+(Anteil an dem, was die Rohstoff-Station hergibt. Die Suche hat ein Zeitlimit, die Werte schwanken etwas.)
+
+Gemessen im Spiel, Anteil an der geplanten Menge: `phytoplankton` 2×1 103–105 %, nach einer Stunde 107 %, 2×2 103 %;
+`bhoddos-spore` 1×2 104 %, 2×1 102 %, nach einer Stunde 102 %; `sb-grade-03` 1×2 89–109 %; `creosote` aus `raw-coal` 1×2 und
+2×1 122 %. Bei `phytoplankton`, `bhoddos-spore` (beide 2×1) und `sb-grade-03` war das Ziel 10 Minuten voll und das Erz
+10 Minuten weg: Danach kamen wieder mindestens 96 %. Bei `phytoplankton` überbrückten die Vorräte die Erzlücke.
+
+Dabei fiel ein Fehler auf, der auch in 1×1 möglich war: Ein Fluid, das im Block entsteht und zusätzlich mit dem Zug kommt
+(`tar`), erreichte nur die erste Linie. Jetzt teilen sich alle Linien ein Rohrnetz.

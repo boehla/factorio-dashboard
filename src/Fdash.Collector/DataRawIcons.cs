@@ -25,6 +25,9 @@ public static class DataRawIcons {
         "fluid"
     };
 
+    /// <summary>Ist dieser Prototyp-Typ im Spiel ein Item?</summary>
+    internal static bool IsItem(string type) => type != "fluid" && PrimaryTypes.Contains(type);
+
     /// <summary>Name -&gt; Icon-Pfad in Factorio-Notation (<c>__mod__/pfad.png</c>).</summary>
     public static Dictionary<string, string> Parse(string path) {
         Dictionary<string, string> primary = new Dictionary<string, string>(StringComparer.Ordinal);

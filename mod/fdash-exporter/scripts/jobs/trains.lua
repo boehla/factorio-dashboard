@@ -17,11 +17,66 @@ local PROBLEM_STATES = {
   destination_full = true, manual_control = true, manual_control_stop = true
 }
 
+--- Ein Multidrop-Zug steht an seiner Station und faehrt erst los, wenn die
+--- gewuenschte Ware irgendwo bereitliegt. Er ist im Zustand wait_station, nicht
+--- destination_full; die Ware steht nur als Signal an der Station.
+local function multidrop_wants(tr, stop)
+  local is_multidrop = false
+  for _, i in pairs(tr.get_schedule().get_interrupts() or {}) do
+    if i.name and string.find(string.lower(i.name), "multidrop", 1, true) then is_multidrop = true end
+  end
+  if not is_multidrop then return nil end
+  local signals = stop.get_signals(defines.wire_connector_id.circuit_red,
+                                   defines.wire_connector_id.circuit_green)
+  local wants = {}
+  for _, s in pairs(signals or {}) do
+    local kind = s.signal.type or "item"
+    if s.count > 0 and (kind == "item" or kind == "fluid") then
+      wants[#wants + 1] = { type = kind, name = s.signal.name }
+    end
+  end
+  return #wants > 0 and wants or nil
+end
+
+--- Zuege im Bahnhof: leere Multidrop-Zuege mit offenem Wunsch und Zuege, die
+--- auf "voll" warten, aber zwei Waren geladen haben (die werden nie voll).
+local function check_parked(st, tr)
+  local stop = tr.station
+  if not (stop and stop.valid) then return end
+  st.extra = st.extra + 1
+  local contents, fluids = tr.get_contents(), tr.get_fluid_contents()
+  local schedule = tr.get_schedule()
+  local pos = stop.position
+  local entry = {
+    id = tr.id, at = stop.backer_name, surface = stop.surface.name,
+    x = math.floor(pos.x), y = math.floor(pos.y),
+    ticks = game.tick - (schedule.tick_of_last_activity or game.tick)
+  }
+
+  if not next(contents) and not next(fluids) then
+    st.extra = st.extra + 2
+    entry.wants = multidrop_wants(tr, stop)
+    if entry.wants then st.waiting[#st.waiting + 1] = entry end
+  elseif #contents > 1 then
+    local record = schedule.get_record{ schedule_index = schedule.current }
+    for _, w in pairs(record and record.wait_conditions or {}) do
+      if w.type == "full" then
+        entry.cargo = {}
+        for _, c in pairs(contents) do entry.cargo[#entry.cargo + 1] = { name = c.name, count = c.count } end
+        st.mixed[#st.mixed + 1] = entry
+        return
+      end
+    end
+  end
+end
+
 function job.run(st, _si, budget)
-  if not st.trains then
+  if not st.trains or not st.waiting then
     st.trains = game.train_manager.get_trains{}
     st.i = 0
     st.problems = {}
+    st.waiting = {}
+    st.mixed = {}
     st.total = 0
     st.ok = 0
   end
@@ -36,6 +91,7 @@ function job.run(st, _si, budget)
     local sname = util.train_state_name(tr.state)
     if not PROBLEM_STATES[sname] then
       st.ok = st.ok + 1
+      if sname == "wait_station" then check_parked(st, tr) end
       return
     end
 
@@ -77,15 +133,35 @@ function job.run(st, _si, budget)
       -- erwartet hier eine Liste, deshalb den Schluessel lieber ganz weglassen.
       cargo = #top > 0 and top or nil
     }
+
+    -- Leer und das Ziel nimmt niemanden auf: der Zug will laden und findet
+    -- keine freie Beladestation. Ob das Ziel eine ist, liest der Server aus
+    -- dem Namen. Die Dauer kommt aus dem Spiel, sie stimmt also auch nach
+    -- einem Neustart des Dashboards.
+    if sname == "destination_full" and #cargo == 0 and station then
+      local stop = tr.station
+      local pos = (stop and stop.valid and stop.position)
+        or (loco and loco.valid and loco.position) or { x = 0, y = 0 }
+      st.waiting[#st.waiting + 1] = {
+        id = tr.id, station = station,
+        surface = (loco and loco.valid) and loco.surface.name or nil,
+        at = (stop and stop.valid) and stop.backer_name or nil,
+        x = math.floor(pos.x), y = math.floor(pos.y),
+        ticks = game.tick - (tr.get_schedule().tick_of_last_activity or game.tick)
+      }
+    end
   end)
 
   local cost = spent + st.extra
   if not done then return cost, nil end
 
   local total, ok = st.total, st.ok
-  st.trains, st.problems = nil, nil
+  local waiting, mixed = st.waiting or {}, st.mixed or {}
+  st.trains, st.problems, st.waiting, st.mixed = nil, nil, nil, nil
   return cost, {
     problems = problems,
+    waiting = waiting,
+    mixed = #mixed > 0 and mixed or nil,
     totals = { total = total, ok = ok, problem = total - ok }
   }
 end

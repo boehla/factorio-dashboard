@@ -1,8 +1,10 @@
 import { useState } from "react";
 import type { SupplyNode, SupplyNodeState, SupplyStatus } from "../../lib/types";
-import { count, nodesFromRecipe, num, perMin, updateAt, type RecipeInfo } from "../../lib/planner";
+import { count, nodesFromRecipe, num, perSec, updateAt, type RecipeInfo } from "../../lib/planner";
 import { ItemIcon } from "../ItemIcon";
+import { ResearchButton } from "./ResearchButton";
 import { RecipePicker, RecipeName } from "./RecipePicker";
+import { itemName, techName } from "../../lib/names";
 
 const STATUS: Record<SupplyStatus, { label: string; cls: string }> = {
   train: { label: "am Zug", cls: "text-emerald-500" },
@@ -37,8 +39,8 @@ function detail(s: SupplyNodeState): string {
     case "train": return count(s.stations, "Station", "Stationen");
     case "running": return count(s.machines, "Maschine", "Maschinen");
     case "waiting": return `auf ${count(s.missing.length, "Item", "Items")}`;
-    case "research": return s.techs.length > 0 ? `${s.techs[s.techs.length - 1]}` : "";
-    case "open": return s.reason === "burnt" ? `entsteht beim Verbrennen von ${s.note}`
+    case "research": return s.techs.length > 0 ? techName(s.techs[s.techs.length - 1]) : "";
+    case "open": return s.reason === "burnt" ? `entsteht beim Verbrennen von ${s.note && itemName(s.note)}`
       : s.reason === "unreachable" ? "braucht späteres Science Pack oder ist gesperrt"
       : s.reason === "no_recipe" ? "kein Rezept bekannt" : "";
     default: return "";
@@ -67,18 +69,19 @@ function Row({ node, path, ...t }: { node: SupplyNode; path: number[] } & TreePr
           : <span className="w-4" />}
         <span className="flex items-center">
           <ItemIcon name={node.itemName} size={18} />
-          <span className={`text-sm ${present(status) ? "text-gray-400" : ""}`}>{node.itemName}</span>
+          <span className={`text-sm ${present(status) ? "text-gray-400" : ""}`} title={node.itemName}>{itemName(node.itemName)}</span>
         </span>
         <span className="text-gray-500 tabular-nums" title="Menge pro Herstellung">{num(node.amountPerCraft)}×</span>
-        {s?.requiredPerMin != null && s.requiredPerMin > 0 && <span className="tabular-nums">{perMin(s.requiredPerMin)}</span>}
+        {s?.requiredPerMin != null && s.requiredPerMin > 0 && <span className="tabular-nums">{perSec(s.requiredPerMin)}</span>}
         {ref && s
           ? <button className="text-gray-400 hover:text-gray-100 underline decoration-dotted underline-offset-2"
               title="Zur Stelle springen, an der das Item zerlegt ist" onClick={() => t.onJump(s.refPath ?? "")}>
               {s.refPath === "" ? "Zielitem der Chain" : "wie oben"}
             </button>
-          : <span className={st.cls} title={status === "waiting" ? s?.missing.join("\n") : s?.techs.join("\n")}>
+          : <span className={st.cls} title={status === "waiting" ? s?.missing.map(itemName).join("\n") : s?.techs.map(techName).join("\n")}>
               {st.label}{s && detail(s) && ` · ${detail(s)}`}
             </span>}
+        {status === "research" && s && <ResearchButton techs={s.techs} />}
         {s?.cycle && <span className="text-gray-500" title="Das Item steckt in seiner eigenen Kette">braucht Startmenge</span>}
         {status !== "ignored" && !present(status) && (
           <>

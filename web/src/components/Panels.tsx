@@ -3,10 +3,11 @@ import { Panel, Bar, StackedBar, statusColor } from "./Panel";
 import { ItemIcon } from "./ItemIcon";
 import { RichText } from "./RichText";
 import { SearchInput } from "./SearchInput";
-import { siWatts, duration, itemMatches } from "../lib/format";
+import { siWatts, duration } from "../lib/format";
 import { useGraphMeta, useActiveIngredients } from "../lib/graphMeta";
 import { ShortageChips, ROOT_COLOR } from "./ShortageTree";
 import { fmtAmount, useMissingMap, useRootCauseSet } from "../lib/shortages";
+import { itemMatches, itemName, techName } from "../lib/names";
 
 // Waehlt das groesste Stromnetz: das mit der meisten verfuegbaren Leistung
 // (hoechste production). Bei mehreren unabhaengigen Netzen zeigt das Dashboard
@@ -112,7 +113,7 @@ export function AlertsPanel({ trains, stall, power, alerts }:
   // Sonstige Alerts (Stall, Strom) unterhalb der Zuege.
   const extra: { text: React.ReactNode; level: string }[] = [];
   (stall?.stalled ?? []).forEach((s: any) =>
-    extra.push({ text: `${s.item} stalled (${s.reason}, ${s.since_seconds}s)`, level: "crit" }));
+    extra.push({ text: `${itemName(s.item)} stalled (${s.reason}, ${s.since_seconds}s)`, level: "crit" }));
   const net = largestNetwork(power?.networks ?? []);
   if(net && net.satisfaction < 0.9) extra.push({ text: `Strom ${(net.satisfaction * 100).toFixed(0)}%`, level: "warn" });
 
@@ -274,7 +275,7 @@ export function ResearchPanel({ audit, enabled, onToggle, state, production }:
     }>
       {cur ? (
         <>
-          <div className="text-sm font-medium truncate" title={cur.name}>{cur.name}</div>
+          <div className="text-sm font-medium truncate" title={cur.name}>{techName(cur.name)}</div>
           <Bar pct={cur.progress ?? 0} color="#60a5fa" />
           <div className="flex justify-between text-xs text-gray-400">
             <span>{cur.units_done ?? 0}/{cur.units_total ?? 0}</span>
@@ -285,8 +286,8 @@ export function ResearchPanel({ audit, enabled, onToggle, state, production }:
               <span key={p.name}
                 className={p.name === limiting ? "text-crit" : "text-gray-400"}
                 title={p.name === limiting
-                  ? `${p.name} — geringster Durchsatz, deckelt die Forschung`
-                  : p.name}>
+                  ? `${itemName(p.name)} — geringster Durchsatz, deckelt die Forschung`
+                  : itemName(p.name)}>
                 <ItemIcon name={p.name} size={14} />{p.count > 1 ? `×${p.count}` : ""}
               </span>
             ))}
@@ -304,7 +305,7 @@ export function ResearchPanel({ audit, enabled, onToggle, state, production }:
 
       {last && (
         <div className="text-xs text-gray-600 truncate" title={`${last.tech} · ${last.result}`}>
-          Vorschlag: {last.tech} (~{duration(last.estimatedSeconds)})
+          Vorschlag: {techName(last.tech)} (~{duration(last.estimatedSeconds)})
         </div>
       )}
     </Panel>
@@ -339,7 +340,7 @@ function rawStatusLines(r: any): string[] {
     .filter(([, v]) => v > 0)
     .sort(([, a], [, b]) => b - a);
   if(missing.length > 0) {
-    lines.push("", "fehlt:", ...missing.map(([name, v]) => `  ${name}: ${fmtAmount(v)}`));
+    lines.push("", "fehlt:", ...missing.map(([name, v]) => `  ${itemName(name)}: ${fmtAmount(v)}`));
   }
   return lines;
 }
@@ -450,7 +451,7 @@ export function MachinesPanel({ data }: { data: any }) {
               className="grid grid-cols-[1fr_minmax(0,14rem)_auto] gap-2 items-center text-sm rounded px-1 -mx-1 py-0.5 hover:bg-white/10 transition-colors">
               <div className="truncate">
                 <ItemIcon name={name} />
-                <span style={rootSet.has(name) ? { color: ROOT_COLOR } : undefined}>{name}</span>
+                <span style={rootSet.has(name) ? { color: ROOT_COLOR } : undefined} title={name}>{itemName(name)}</span>
               </div>
               {/* Was dieser Gruppe gerade fehlt; Hover klappt die ganze Kette auf. */}
               <div className="overflow-hidden">
@@ -491,7 +492,7 @@ export function ResourcesPanel({ data }: { data: any }) {
     }>
       {res.slice(0, 10).map(([name, r]) => (
         <div key={name} className="grid grid-cols-[1fr_auto_auto] gap-3 text-sm">
-          <span className="truncate"><ItemIcon name={name} />{name}</span>
+          <span className="truncate"><ItemIcon name={name} />{itemName(name)}</span>
           <span className="text-gray-400">{Math.round(r.rate_current)}/{Math.round(r.rate_max)}</span>
           <span className="text-gray-500 w-16 text-right">{duration(r.depletion_seconds ?? 0)}</span>
         </div>
@@ -525,7 +526,7 @@ export function ProductionPanel({ data, assemblers }: { data: any; assemblers: a
         const arrow = it.ratio < 0.95 ? "↓" : it.ratio > 1.05 ? "↑" : "→";
         return (
           <div key={it.item} className="grid grid-cols-[1fr_auto_auto] gap-3 text-sm">
-            <span className="truncate"><ItemIcon name={it.item} />{it.item}</span>
+            <span className="truncate"><ItemIcon name={it.item} />{itemName(it.item)}</span>
             <span style={{ color: statusColor(it.ratio, 0.95, 0.8) }}>{it.ratio.toFixed(2)}</span>
             <span className="text-gray-500 w-5">{arrow}</span>
           </div>

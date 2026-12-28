@@ -130,7 +130,7 @@ internal sealed class AisleSolver {
     private readonly ConcurrentDictionary<(RowPattern, int Side, int Along, int Upper, int Lower), Lazy<Aisle?>> solved =
         new ConcurrentDictionary<(RowPattern, int, int, int, int), Lazy<Aisle?>>();
 
-    private readonly ConcurrentDictionary<RowPattern, (int, int)> measured = new ConcurrentDictionary<RowPattern, (int, int)>();
+    private readonly ConcurrentDictionary<(RowPattern, int), (int, int)> measured = new ConcurrentDictionary<(RowPattern, int), (int, int)>();
 
     public AisleSolver(LayoutParts parts) {
         this.parts = parts;
@@ -166,7 +166,7 @@ internal sealed class AisleSolver {
         List<RowPattern> useful = new List<RowPattern>();
         (int Rows, int Width) best = (0, 0);
         for(int i = 0; i < 3; i++, pattern = pattern.Wider()) {
-            (int Rows, int Width) here = measure(pattern);
+            (int Rows, int Width) here = measure(pattern, sample);
             if(here.Rows < best.Rows || here.Rows == best.Rows && here.Width >= best.Width) continue;
             best = here;
             useful.Add(pattern);
@@ -175,9 +175,11 @@ internal sealed class AisleSolver {
     }
 
     /// <summary>Wie viele Reihen uebereinander gehen (3 = beliebig viele) und wie breit beide Gaenge zusammen sind.</summary>
-    public (int Rows, int Width) Measure(RowPattern pattern) => measured.GetOrAdd(pattern, measure);
+    /// <param name="longest">Laenger wird keine Reihe; ganz kurze lassen sich leichter stapeln.</param>
+    public (int Rows, int Width) Measure(RowPattern pattern, int longest = sample) =>
+        measured.GetOrAdd((pattern, Math.Clamp(longest, 1, sample)), key => measure(key.Item1, key.Item2));
 
-    private (int Rows, int Width) measure(RowPattern pattern) {
+    private (int Rows, int Width) measure(RowPattern pattern, int sample) {
         (int Rows, int Width) best = (0, 0);
         foreach(int along in new[] { Dir.West, Dir.East }) {
             Aisle? a = Solve(pattern, 0, along, sample, sample), b = Solve(pattern, 1, along, sample, sample);

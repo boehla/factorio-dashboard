@@ -5,23 +5,32 @@ import {
   MachinesPanel, ResourcesPanel, ProductionPanel
 } from "./components/Panels";
 import { ShortagesPanel } from "./components/ShortagesPanel";
-import { ProblemsPanel } from "./components/ProblemsPanel";
+import { BottleneckPage } from "./components/BottleneckPage";
 import { PlatformsPanel } from "./components/PlatformsPanel";
 import { FluidsPanel } from "./components/FluidsPanel";
 import { TrainsPanel } from "./components/TrainsPanel";
 import { StoragePanel } from "./components/StoragePanel";
 import { ProducingItemsGraph } from "./components/ProducingItemsGraph";
+import { BlueprintPage } from "./components/BlueprintPage";
 import { SupplyChainPlanner } from "./components/SupplyChainPlanner";
+import { useNames } from "./lib/names";
 
-const PLANETS = ["nauvis", "vulcanus", "fulgora", "gleba", "aquilo"];
+const VIEWS = [
+  ["bottlenecks", "Engpässe"], ["details", "Details"], ["graph", "Item-Graph"], ["planner", "Planner"], ["blueprints", "Blueprints"]
+] as const;
+type View = typeof VIEWS[number][0];
 // Plattformen haengen an keiner Oberflaeche, teilen sich aber die Auswahlleiste
 // mit den Planeten — deshalb hier als Pseudo-Planet gefuehrt.
 const PLATFORMS = "platforms";
 
 export default function App() {
   const { snaps, connected } = useSnapshots();
+  useNames();
   const [planet, setPlanet] = useState("nauvis");
-  const [view, setView] = useState<"dashboard" | "graph" | "planner">("dashboard");
+  const [view, setView] = useState<View>("bottlenecks");
+  // Nur Oberflaechen, die es im Save gibt. Bei einer einzigen gibt es nichts auszuwaehlen.
+  const surfaces = (snaps.meta?.surfaces ?? ["nauvis"]) as string[];
+  const tabs = view === "details" && (snaps.platforms?.platforms ?? []).length > 0 ? [...surfaces, PLATFORMS] : surfaces;
   const [audit, setAudit] = useState<any[]>([]);
   const [autoResearch, setAutoResearch] = useState(false);
 
@@ -54,14 +63,15 @@ export default function App() {
   return (
     <div className={`flex flex-col ${isGraph
       ? "h-screen overflow-hidden p-2 gap-2" : "min-h-screen p-3 gap-3"}`}>
-      <header className="flex items-center justify-between">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-lg font-bold">Factorio Dashboard</h1>
         <div className="flex items-center gap-2">
-          <div className="flex gap-1">
-            {(["dashboard", "graph", "planner"] as const).map(v => (
-              <button key={v} onClick={() => setView(v)}
+          <div className="flex flex-wrap gap-1">
+            {VIEWS.map(([v, label]) => (
+              <button key={v} onClick={() => { setView(v); if(planet === PLATFORMS) setPlanet("nauvis"); }}
+                aria-current={view === v ? "page" : undefined}
                 className={`px-3 py-1 rounded text-sm ${view === v ? "bg-panelborder" : "bg-panel"}`}>
-                {v === "dashboard" ? "Dashboard" : v === "graph" ? "Item-Graph" : "Planner"}
+                {label}
               </button>
             ))}
           </div>
@@ -71,25 +81,23 @@ export default function App() {
         </div>
       </header>
 
-      <nav className="flex gap-1">
-        {PLANETS.map(p => (
+      {tabs.length > 1 && <nav className="flex gap-1">
+        {tabs.map(p => (
           <button key={p} onClick={() => setPlanet(p)}
             className={`px-3 py-1 rounded text-sm capitalize ${planet === p ? "bg-panelborder" : "bg-panel"}`}>
-            {p}
+            {p === PLATFORMS ? "Plattformen" : p}
           </button>
         ))}
-        {view === "dashboard" && (
-          <button onClick={() => setPlanet(PLATFORMS)}
-            className={`px-3 py-1 rounded text-sm ${planet === PLATFORMS ? "bg-panelborder" : "bg-panel"}`}>
-            Platforms
-          </button>
-        )}
-      </nav>
+      </nav>}
 
-      {isGraph ? (
+      {view === "bottlenecks" ? (
+        <BottleneckPage report={snaps[`bottlenecks@${planet}`]} problems={snaps.problems} surface={planet} />
+      ) : isGraph ? (
         <ProducingItemsGraph planet={planet} production={production} assemblers={assemblers} />
       ) : view === "planner" ? (
         <SupplyChainPlanner planet={planet} />
+      ) : view === "blueprints" ? (
+        <BlueprintPage planet={planet} />
       ) : planet === PLATFORMS ? (
         <PlatformsPanel data={snaps.platforms} />
       ) : (
@@ -102,10 +110,6 @@ export default function App() {
               power={snaps.power} alerts={snaps.alerts} />
             <RobotsPanel data={snaps.logistics} />
           </div>
-
-          {/* Serverseitige Rangliste ueber alle Domaenen — steht bewusst ueber
-              den Engpaessen: die sind nur eine ihrer Quellen. */}
-          <ProblemsPanel data={snaps.problems} />
 
           <ShortagesPanel assemblers={assemblers} />
 
@@ -124,13 +128,6 @@ export default function App() {
               containers={snaps[`containers@${planet}`]} />
           </div>
         </>
-      )}
-
-      {!isGraph && (
-        <footer className="text-xs text-gray-600 text-center mt-2">
-          Datenerfassung über den Mod fdash-exporter
-          {planet === PLATFORMS ? " · Plattformen" : ` · Planet: ${planet}`}
-        </footer>
       )}
     </div>
   );

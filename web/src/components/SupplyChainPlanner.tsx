@@ -7,6 +7,7 @@ import { BuildList } from "./planner/BuildList";
 import { ChainCard, type Focus } from "./planner/ChainCard";
 import { ItemPicker } from "./planner/ItemPicker";
 import { OnSitePanel } from "./planner/OnSitePanel";
+import { itemName } from "../lib/names";
 
 const REFRESH_MS = 30000;
 const MISSING: Record<string, string> = { stations: "Zugstationen", assemblers: "Maschinen", resources: "Erzfelder" };
@@ -124,7 +125,7 @@ export function SupplyChainPlanner({ planet }: { planet: string }) {
               return (
                 <button key={c.id} className={chip(active.includes(c.id))} aria-pressed={active.includes(c.id)}
                   onClick={() => toggleFilter(c.id)}>
-                  <ItemIcon name={c.targetItem} size={16} />{c.targetItem}
+                  <ItemIcon name={c.targetItem} size={16} />{itemName(c.targetItem)}
                   {n !== null && <span className="ml-1.5 text-gray-500 tabular-nums">{n}</span>}
                 </button>
               );

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ItemIcon } from "../ItemIcon";
 import { RichText } from "../RichText";
+import { buildingName, itemName, recipeName } from "../../lib/names";
 
 // Vereinfachte Draufsicht eines Blueprint-Strings. Gezeichnet wird, was wirklich
 // im String steht, nicht was der Server zu bauen glaubt: nur so taugt das Bild
@@ -46,7 +47,7 @@ const RAILS: Record<string, Record<number, [number, number, number, number]>> = 
 };
 
 interface Kind { label: string; color: string; w: number; h: number; arrow?: boolean; text?: boolean }
-/** Das Gebäude des Rezepts; seine Größe steht nicht im Blueprint. */
+/** Ein Gebäude, das herstellt; seine Größe steht nicht im Blueprint. */
 export interface PreviewMachine { name: string; width: number; height: number }
 const kind = (label: string, color: string, w = 1, h = 1, arrow = false): Kind => ({ label, color, w, h, arrow });
 const STOP = kind("Haltestelle", "#ef4444", 2, 2);
@@ -109,34 +110,39 @@ function Shape({ e, k }: { e: Entity; k: Kind }) {
   const [w, h] = size(e, k);
   // Ein Inserter zeigt im Blueprint dorthin, wo er greift; der Pfeil soll zeigen, wohin er legt.
   const turn = ((e.direction ?? 0) + (e.name.endsWith("inserter") ? 8 : 0)) * 22.5;
+  // Ein Buchstabe ist im Schnitt gut halb so breit wie hoch; lange Namen werden kleiner statt breiter als die Maschine.
+  const label = e.recipe ? recipeName(e.recipe) : buildingName(e.name);
   return (
     <g>
       <rect x={x - w / 2 + 0.06} y={y - h / 2 + 0.06} width={w - 0.12} height={h - 0.12} rx={0.15} fill={k.color} />
       {k.arrow && <path d="M0,-0.38 L0.28,0.22 L-0.28,0.22 Z" fill="#0b1220" transform={`translate(${x} ${y}) rotate(${turn})`} />}
-      {k.text && <text x={x} y={y + 0.3} fontSize={Math.min(0.9, w / 7)} fill="#f8fafc" textAnchor="middle">{e.name}</text>}
+      {k.text && <text x={x} y={y + 0.3} fontSize={Math.min(0.9, (w - 0.4) / (0.55 * label.length))} fill="#f8fafc" textAnchor="middle">{label}</text>}
     </g>
   );
 }
 
-/** Stationsname ohne Icon-Schreibweise: "[item=coal][…signal-output]" wird zu "coal → Block". */
+/** Stationsname ohne Icon-Schreibweise: "[item=coal][…signal-output]" wird zu "Coal → Block". */
 const stopLabel = (station = "") => station
   .replace("[virtual-signal=signal-input]", " → Netz").replace("[virtual-signal=signal-output]", " → Block")
-  .replace(/\[[\w-]+=([^\]]+)\]/g, "$1");
+  .replace(/\[[\w-]+=([^\]]+)\]/g, (_, id: string) => itemName(id));
 
 const PAD = 3;
 const LABEL_GAP = 16;
 interface View { x: number; y: number; w: number; h: number }
 
-export function BlueprintPreview({ text, machine, wide = 1, high = 1 }: { text: string; machine?: PreviewMachine; wide?: number; high?: number }) {
+export function BlueprintPreview({ text, machines, wide = 1, high = 1 }: { text: string; machines: PreviewMachine[]; wide?: number; high?: number }) {
   const [bp, setBp] = useState<Blueprint | null>(null);
   const [failed, setFailed] = useState(false);
   const [hover, setHover] = useState<Entity | null>(null);
   const [view, setView] = useState<View | null>(null);
   const [wires, setWires] = useState(false);
-  const { name = "", width = 1, height = 1 } = machine ?? {};
-  const kindOf = useCallback<KindOf>(
-    e => e.name === name ? { ...kind("Maschine", "#475569", width, height), text: true } : KINDS[e.name] ?? OTHER,
-    [name, width, height]);
+  // Als Text, damit eine gleiche Liste nicht alles neu zeichnet.
+  const sizes = JSON.stringify(machines.map(m => [m.name, [m.width, m.height]]));
+  const kindOf = useMemo<KindOf>(() => {
+    const own = new Map<string, Kind>((JSON.parse(sizes) as [string, [number, number]][])
+      .map(([name, [w, h]]) => [name, { ...kind("Maschine", "#475569", w, h), text: true }]));
+    return e => own.get(e.name) ?? KINDS[e.name] ?? OTHER;
+  }, [sizes]);
   const svg = useRef<SVGSVGElement>(null);
   const drag = useRef<{ x: number; y: number; view: View } | null>(null);
 
@@ -269,14 +275,14 @@ export function BlueprintPreview({ text, machine, wide = 1, high = 1 }: { text: 
       <div className="text-xs text-gray-300 h-8 mt-1 overflow-hidden">
         {hover ? (
           <>
-            <ItemIcon name={hover.name} size={14} />{hover.name} bei {hover.position.x} | {hover.position.y}
+            <ItemIcon name={hover.name} size={14} />{buildingName(hover.name)}{hover.recipe && ` mit ${recipeName(hover.recipe)}`} bei {hover.position.x} | {hover.position.y}
             {hover.direction != null && `, Richtung ${hover.direction}`}
             {hover.recipe && `, Rezept ${hover.recipe}`}
             {hover.station && <>, <RichText text={hover.station} size={14} /></>}
             {schedule && <>, fährt {schedule.records.map((r, i) => (
               <span key={i}>{i > 0 && " → "}<RichText text={r.station} size={14} /></span>
             ))}</>}
-            {hover.items?.map(i => `, ${i.items.in_inventory?.reduce((n, slot) => n + (slot.count ?? 1), 0) ?? 1} × ${i.id.name}`)}
+            {hover.items?.map(i => `, ${i.items.in_inventory?.reduce((n, slot) => n + (slot.count ?? 1), 0) ?? 1} × ${itemName(i.id.name)}`)}
           </>
         ) : <span className="text-gray-500">Zeige auf ein Teil für Details. Mausrad zoomt, Ziehen verschiebt.</span>}
       </div>

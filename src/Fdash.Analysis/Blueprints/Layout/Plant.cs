@@ -22,7 +22,7 @@ internal sealed record Plant(int Width, int Height, IReadOnlyList<LayoutEntity> 
 
 /// <summary>Mehrere gleiche Anlagen.</summary>
 /// <param name="Shapes">Die Anlage in verschiedenen Lagen, eine davon wird gebaut.</param>
-internal sealed record PlantOrder(IReadOnlyList<Plant> Shapes, int Count);
+internal sealed record PlantOrder(string Ware, IReadOnlyList<Plant> Shapes, int Count, int Index = 0);
 
 /// <summary>Eine Maschine fuer eine <see cref="Plant"/> in allen Lagen.</summary>
 internal sealed record PlantMachine(string Building, string? Recipe, JsonObject? Extra, IReadOnlyList<MachineView> Views);
@@ -115,7 +115,9 @@ internal sealed class PlantSketch {
     /// niemand braucht, auf dem anderen geht das Erzeugnis hinaus.
     /// </summary>
     /// <param name="input">Null, wenn das Rezept nur Fluids braucht.</param>
-    public static List<Plant> Bank(LayoutParts parts, PlantMachine machine, int count, string? input, string output) {
+    /// <param name="hand">Inserter, die das Erzeugnis auf den Belt legen; mit Zutat stehen dort immer die einfachen.</param>
+    /// <param name="hands">So viele davon je Maschine.</param>
+    public static List<Plant> Bank(LayoutParts parts, PlantMachine machine, int count, string? input, string output, string hand, int hands) {
         List<Plant> list = new List<Plant>();
         for(int along = 0; along < 4; along++) {
             foreach(bool same in input == null ? new[] { true } : new[] { true, false }) {
@@ -123,7 +125,7 @@ internal sealed class PlantSketch {
                 int most = -1;
                 foreach(MachineView near in machine.Views) {
                     foreach(MachineView far in machine.Views) {
-                        Plant? plant = bank(parts, machine, near, far, count, input, output, along, same);
+                        Plant? plant = bank(parts, machine, near, far, count, input, output, along, same, hand, hands);
                         if(plant == null) continue;
                         int open = plant.Pipes.Sum(p => p.At.Count);
                         if(open <= most) continue;
@@ -136,11 +138,11 @@ internal sealed class PlantSketch {
         return list;
     }
 
-    private static Plant? bank(LayoutParts parts, PlantMachine machine, MachineView near, MachineView far, int count, string? input, string output, int along, bool same) {
+    private static Plant? bank(LayoutParts parts, PlantMachine machine, MachineView near, MachineView far, int count, string? input, string output, int along, bool same, string hand, int hands) {
         // u laeuft mit dem Belt, v quer dazu nach rechts.
         int across = Dir.Right(along);
         int length = Dir.Horizontal(along) ? near.Width : near.Height;
-        if(length != (Dir.Horizontal(along) ? far.Width : far.Height) || length < 3) return null;
+        if(length != (Dir.Horizontal(along) ? far.Width : far.Height) || length < hands + 2) return null;
         PlantSketch s = new PlantSketch(parts);
         Tile at(int u, int v) => default(Tile).Step(along, u).Step(across, v);
         int lanes = input == null ? 1 : 2, columns = (count + 1) / 2;
@@ -151,11 +153,11 @@ internal sealed class PlantSketch {
             // Zeile der Inserter, und in welche Richtung es zur Maschine geht.
             int row = left ? -1 : lanes, outward = left ? Dir.Opposite(across) : across;
             Tile a = at(u, left ? row - depth : row + 1), b = at(u + length - 1, left ? row - 1 : row + depth);
-            s.machine(machine, view, new Tile(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y)));
+            s.machine(machine, view, new Tile(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y)), i);
             // Der Belt mit der Zutat ist 0, der mit dem Erzeugnis der letzte.
             if(input != null) s.inserter(at(u, row), outward, (left ? parts.Inserter : parts.LongInserter).Name);
-            s.inserter(at(u + 1, row), Dir.Opposite(outward), (left && lanes == 2 ? parts.LongInserter : parts.Inserter).Name);
-            for(int p = u + 2; p < u + length; p += (int)parts.PoleReach) s.pole(at(p, row));
+            for(int h = 1; h <= hands; h++) s.inserter(at(u + h, row), Dir.Opposite(outward), left && lanes == 2 ? parts.LongInserter.Name : hand);
+            for(int p = u + hands + 1; p < u + length; p += (int)parts.PoleReach) s.pole(at(p, row));
         }
         int end = columns * length;
         if(input != null) s.belt(input, u => at(u, 0), end, along, true);
@@ -164,11 +166,13 @@ internal sealed class PlantSketch {
         return s.Finish();
     }
 
-    private void machine(PlantMachine m, MachineView view, Tile corner) {
+    /// <param name="number">Maschinen mit derselben Nummer stehen nur zusammen.</param>
+    private void machine(PlantMachine m, MachineView view, Tile corner, int number = 0) {
         JsonObject extra = m.Extra?.DeepClone().AsObject() ?? new JsonObject();
         if(m.Recipe != null) extra["recipe"] = m.Recipe;
         if(view.Mirror) extra["mirror"] = true;
-        entities.Add(new LayoutEntity(m.Building, corner.X + view.Width / 2.0, corner.Y + view.Height / 2.0, view.Direction * 4, extra));
+        entities.Add(new LayoutEntity(m.Building, corner.X + view.Width / 2.0, corner.Y + view.Height / 2.0, view.Direction * 4, extra,
+            new MachineSlot(null, number, view.Width, view.Height)));
         for(int x = 0; x < view.Width; x++) for(int y = 0; y < view.Height; y++) tiles.Add(new Tile(corner.X + x, corner.Y + y));
         foreach(IGrouping<(int Group, string? Fluid, bool Output), MachinePort> g in view.Ports.GroupBy(p => (p.Group, p.Fluid, p.Output))) {
             List<Crossing> list = g.Select(p => new Crossing(new Tile(corner.X + p.X, corner.Y + p.Y), p.Dir)).ToList();

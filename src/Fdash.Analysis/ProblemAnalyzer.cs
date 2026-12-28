@@ -37,6 +37,9 @@ public sealed class ProblemAnalyzer {
     /// <summary>Pro Domaene und Oberflaeche nicht mehr als das melden.</summary>
     private const int MaxPerDomain = 10;
 
+    private bool hasBottlenecks;
+    private bool researchExplained;
+
     public ProblemAnalyzer(SnapshotView view, IOptions<CollectorOptions> options) {
         this.view = view;
         this.options = options.Value;
@@ -44,12 +47,14 @@ public sealed class ProblemAnalyzer {
 
     public List<Problem> Analyze() {
         List<Problem> problems = new List<Problem>();
+        hasBottlenecks = false;
+        researchExplained = false;
 
         IReadOnlyList<string> surfaces = view.Surfaces;
         if(surfaces.Count == 0) surfaces = new[] { view.PrimarySurface };
 
         foreach(string surface in surfaces) {
-            shortages(surface, problems);
+            if(!bottlenecks(surface, problems)) shortages(surface, problems);
             power(surface, problems);
             resources(surface, problems);
             robots(surface, problems);
@@ -57,7 +62,9 @@ public sealed class ProblemAnalyzer {
             stations(surface, problems);
         }
 
-        stalls(problems);
+        // Stehende Stufen und "Ziel voll" sind fuer sich kein Fehler. Sobald die Ursachensuche laeuft, meldet sie
+        // daraus nur, worauf wirklich etwas wartet.
+        if(!hasBottlenecks) stalls(problems);
         trains(problems);
         platforms(problems);
         research(problems);
@@ -71,6 +78,34 @@ public sealed class ProblemAnalyzer {
     }
 
     // ------------------------------------------------------------- Engpaesse
+
+    /// <summary>Ursachen aus <see cref="BottleneckAnalyzer"/>. Falsch, wenn er (noch) nichts veroeffentlicht hat.</summary>
+    private bool bottlenecks(string surface, List<Problem> outp) {
+        JobPayload? report = view.Get("bottlenecks", surface);
+        if(report == null) return false;
+        hasBottlenecks = true;
+        foreach(JsonElement r in Json.Array(report.Data, "roots")) {
+            List<string> blocked = new List<string>();
+            foreach(JsonElement b in Json.Array(r, "blocked")) blocked.Add(Json.Str(b, "item"));
+            int trains = Json.Int(r, "trains"), chests = Json.Int(r, "chests");
+            bool research = Json.Bool(r, "research"), minor = Json.Bool(r, "minor");
+            researchExplained |= research;
+            List<string> waiting = new List<string>();
+            if(research) waiting.Add("die Forschung");
+            if(trains > 0) waiting.Add($"{trains} {(trains == 1 ? "Zug" : "Züge")}");
+            if(chests > 0) waiting.Add($"{chests} {(chests == 1 ? "Kiste" : "Kisten")}");
+            outp.Add(new Problem {
+                Domain = "bottleneck",
+                Severity = minor ? 0.2 : clamp(0.5 + Json.Num(r, "score") / 40, 0.5, 0.95),
+                Surface = surface,
+                Title = $"{Json.Str(r, "item")}: {Json.Str(r, "reason")}",
+                Detail = $"daran hängen {string.Join(", ", waiting)}",
+                Suggestion = Json.Str(r, "action"),
+                Items = blocked
+            });
+        }
+        return true;
+    }
 
     private void shortages(string surface, List<Problem> outp) {
         JobPayload? asm = view.Get("assemblers", surface);
@@ -104,11 +139,11 @@ public sealed class ProblemAnalyzer {
                 Severity = sev,
                 Surface = surface,
                 Title = $"{r.Item} fehlt",
-                Detail = $"{r.Machines} hungernde Maschinen in {r.BlockedItems.Count} Gruppen haengen daran "
+                Detail = $"{r.Machines} hungernde Maschinen in {r.BlockedItems.Count} Gruppen hängen daran "
                     + $"(Fehlmenge {r.Amount:0.#}); Zustand der Wurzel: {ownStatus}",
                 Suggestion = r.Produced
-                    ? $"Produktion von {r.Item} erhoehen oder Zufuhr pruefen"
-                    : $"{r.Item} wird auf {surface} nicht gefertigt — Import oder eigene Fertigung noetig",
+                    ? $"Produktion von {r.Item} erhöhen oder Zufuhr prüfen"
+                    : $"{r.Item} wird auf {surface} nicht gefertigt — Import oder eigene Fertigung nötig",
                 Items = new List<string>(r.BlockedItems)
             });
         }
@@ -126,7 +161,7 @@ public sealed class ProblemAnalyzer {
                 Title = $"{item} steht still",
                 Detail = $"keine Produktion seit {seconds}s, Grund {Json.Str(s, "reason")}, "
                     + $"{Json.Int(s, "machines_affected")} Maschinen betroffen",
-                Suggestion = "Zutatenzufuhr oder Strom an dieser Stufe pruefen",
+                Suggestion = "Zutatenzufuhr oder Strom an dieser Stufe prüfen",
                 Items = new List<string> { item }
             });
         }
@@ -184,9 +219,6 @@ public sealed class ProblemAnalyzer {
         JobPayload? res = view.Get("resources", surface);
         if(res == null) return;
 
-        List<Problem> idle = new List<Problem>();
-        List<(Problem P, double Lost)> ranked = new List<(Problem, double)>();
-
         foreach(JsonProperty r in Json.Object(res.Data, "resources")) {
             double? depletion = Json.NumOrNull(r.Value, "depletion_seconds");
             if(depletion is double d && d > 0 && d < 12 * 3600) {
@@ -196,38 +228,11 @@ public sealed class ProblemAnalyzer {
                     Surface = surface,
                     Title = $"{r.Name} geht zur Neige",
                     Detail = $"noch ~{d / 3600:0.#} h bei {Json.Num(r.Value, "rate_current"):0}/min",
-                    Suggestion = "neues Feld erschliessen, bevor die Fertigung darauf wartet",
+                    Suggestion = "neues Feld erschließen, bevor die Fertigung darauf wartet",
                     Items = new List<string> { r.Name }
                 });
             }
-
-            JsonElement drills = Json.Sub(r.Value, "drills");
-            int total = Json.Int(drills, "total");
-            int working = Json.Int(drills, "working");
-            double rateMax = Json.Num(r.Value, "rate_max");
-            double rateNow = Json.Num(r.Value, "rate_current");
-            if(total < 5 || rateMax <= 0 || working >= total * 0.5) continue;
-
-            // Stehende Bohrer sind fuer sich genommen kein Fehler: ein voller
-            // Erzpuffer haelt sie voellig zu Recht an. Deshalb nur ein Hinweis
-            // mittlerer Schwere — ob das Erz downstream wirklich gebraucht wird,
-            // laesst sich ohne Pufferstaende (Mod 0.2.0) nicht sagen.
-            ranked.Add((new Problem {
-                Domain = "resources",
-                Severity = clamp(0.25 + 0.35 * (1 - working / (double)total), 0.25, 0.6),
-                Surface = surface,
-                Title = $"{r.Name}: {total - working} von {total} Bohrern stehen",
-                Detail = $"Foerderung {rateNow:0}/min von moeglichen {rateMax:0}/min",
-                Suggestion = "Abtransport oder Strom pruefen — oder der Abnehmer braucht das Erz gerade nicht",
-                Items = new List<string> { r.Name }
-            }, rateMax - rateNow));
         }
-
-        // Nur die drei groessten Ausfaelle: sonst besteht die halbe Rangliste aus
-        // Erzen, die gerade schlicht niemand abnimmt.
-        ranked.Sort((a, b) => b.Lost.CompareTo(a.Lost));
-        foreach((Problem p, double _) in ranked.Take(3)) idle.Add(p);
-        outp.AddRange(idle);
     }
 
     // -------------------------------------------------------------- Roboter
@@ -256,11 +261,11 @@ public sealed class ProblemAnalyzer {
     // ---------------------------------------------------------------- Fluide
 
     /// <summary>
-    /// Volle Tanks bei laufender Produktion sind auf Pyanodons der haeufigste
-    /// versteckte Engpass: die Anlage steht nicht wegen fehlender Zutaten,
-    /// sondern weil ein Nebenprodukt nicht abfliesst.
+    /// Leere Tanks. Volle Tanks sind keine Meldung: ein voller Puffer ist auf einer satten Basis das Ziel. Haelt ein
+    /// volles Nebenprodukt wirklich etwas auf, findet das der <see cref="BottleneckAnalyzer"/>.
     /// </summary>
     private void fluids(string surface, List<Problem> outp) {
+        if(hasBottlenecks) return;
         JobPayload? fl = view.Get("fluids", surface);
         JobPayload? prod = view.Get("production", surface);
         if(fl == null) return;
@@ -281,18 +286,7 @@ public sealed class ProblemAnalyzer {
             if(tanks < 2) continue;
             flows.TryGetValue(f.Name, out (double P, double C) flow);
 
-            if(fill >= BufferClassifier.FullAt && flow.P > 0) {
-                ranked.Add((new Problem {
-                    Domain = "fluids",
-                    Severity = clamp(0.35 + 0.3 * fill, 0.35, 0.7),
-                    Surface = surface,
-                    Title = $"{f.Name}: Tanks zu {fill * 100:0}% voll",
-                    Detail = $"{tanks} Tanks, Zulauf {flow.P:0}/min gegen Abnahme {flow.C:0}/min",
-                    Suggestion = "Abnehmer fehlt — Verbrauch ausbauen oder abfackeln. "
-                        + "Die Anlage davor steht sonst mit vollem Ausgang",
-                    Items = new List<string> { f.Name }
-                }, flow.P));
-            } else if(fill <= BufferClassifier.EmptyAt && flow.C > 0) {
+            if(fill <= BufferClassifier.EmptyAt && flow.C > 0) {
                 ranked.Add((new Problem {
                     Domain = "fluids",
                     Severity = clamp(0.3 + flow.C / Math.Max(1, flow.P + flow.C) * 0.4, 0.3, 0.7),
@@ -321,6 +315,7 @@ public sealed class ProblemAnalyzer {
     /// destination_full zeigt, wo es wirklich staut.
     /// </summary>
     private void stations(string surface, List<Problem> outp) {
+        if(hasBottlenecks) return;
         JobPayload? st = view.Get("stations", surface);
         if(st == null) return;
 
@@ -348,16 +343,16 @@ public sealed class ProblemAnalyzer {
                 Domain = "trains",
                 Severity = clamp(0.3 + w.MaxStuck / 900.0, 0.3, 0.8),
                 Surface = surface,
-                Title = $"{s.Name}: {w.Waiting} {(w.Waiting == 1 ? "Zug wartet" : "Zuege warten")} auf Einfahrt",
+                Title = $"{s.Name}: {w.Waiting} {(w.Waiting == 1 ? "Zug wartet" : "Züge warten")} auf Einfahrt",
                 Detail = $"{Json.Int(s.Value, "stops")} Stops, {cnt}"
-                    + (limit is double l ? $"/{l:0}" : "") + $" Zuege zugewiesen, "
-                    + $"laengste Wartezeit {w.MaxStuck}s",
+                    + (limit is double l ? $"/{l:0}" : "") + $" Züge zugewiesen, "
+                    + $"längste Wartezeit {w.MaxStuck}s",
                 // Zuglimit 0 ist kein Ueberlauf, sondern eine abgeschaltete
                 // Station — meist eine Schaltbedingung, die nicht mehr greift.
                 // Das sieht in der Zahl genauso aus und ist ein ganz anderer Fehler.
                 Suggestion = limit is double lim && lim == 0
-                    ? "Zuglimit steht auf 0 — die Station ist abgeschaltet. Schaltbedingung pruefen"
-                    : "Abnahme an dieser Station ist der Engpass — entladen, nicht mehr Zuege"
+                    ? "Zuglimit steht auf 0 — die Station ist abgeschaltet. Schaltbedingung prüfen"
+                    : "Abnahme an dieser Station ist der Engpass — entladen, nicht mehr Züge"
             }, w.Waiting * 1000 + w.MaxStuck));
         }
 
@@ -384,18 +379,19 @@ public sealed class ProblemAnalyzer {
 
         // Zerstoerte Gebaeude zaehlt der Mod selbst — auf einem Headless-Server
         // ohne verbundenen Spieler ist die Alert-Liste oben immer leer.
-        int destroyed = Json.Int(a.Data, "destroyed_total");
+        // Gemeldet wird nur Frisches: der Zaehler laeuft seit Spielbeginn und wuerde sonst nie wieder verschwinden.
+        int destroyed = 0;
+        double tick = Json.Num(a.Data, "tick");
+        foreach(JsonElement d in Json.Array(a.Data, "destroyed_recent")) {
+            if(tick - Json.Num(d, "tick") < 30 * 3600) destroyed++;
+        }
         if(destroyed > 0) {
-            List<string> what = new List<string>();
-            foreach(JsonElement d in Json.Array(a.Data, "destroyed_by_name")) {
-                what.Add($"{Json.Str(d, "name")}×{Json.Int(d, "count")}");
-            }
             outp.Add(new Problem {
                 Domain = "alerts",
                 Severity = 0.75,
-                Title = $"{destroyed} Gebaeude zerstoert",
-                Detail = what.Count > 0 ? string.Join(", ", what.Take(6)) : "seit dem Start der Partie",
-                Suggestion = "Verteidigung pruefen — die Zahl laeuft seit Spielbeginn weiter"
+                Title = $"{destroyed} Gebäude zerstört",
+                Detail = "in den letzten 30 Spielminuten",
+                Suggestion = "Verteidigung prüfen"
             });
         }
     }
@@ -411,6 +407,7 @@ public sealed class ProblemAnalyzer {
             new Dictionary<string, (int, int, List<string>)>(StringComparer.Ordinal);
         foreach(JsonElement p in Json.Array(t.Data, "problems")) {
             string state = Json.Str(p, "state");
+            if(hasBottlenecks && state == "destination_full") continue;
             if(!byState.TryGetValue(state, out (int Count, int MaxStuck, List<string> Stations) g)) {
                 g = (0, 0, new List<string>());
             }
@@ -427,13 +424,13 @@ public sealed class ProblemAnalyzer {
             outp.Add(new Problem {
                 Domain = "trains",
                 Severity = sev,
-                Title = $"{kv.Value.Count} {(kv.Value.Count == 1 ? "Zug" : "Zuege")}: {kv.Key}",
-                Detail = $"laengster Stillstand {kv.Value.MaxStuck}s"
+                Title = $"{kv.Value.Count} {(kv.Value.Count == 1 ? "Zug" : "Züge")}: {kv.Key}",
+                Detail = $"längster Stillstand {kv.Value.MaxStuck}s"
                     + (kv.Value.Stations.Count > 0
                         ? $", Ziele: {string.Join(", ", kv.Value.Stations.Take(5))}" : ""),
                 Suggestion = hard
-                    ? "Schienenweg oder Fahrplan ist kaputt — das loest sich nicht von selbst"
-                    : "Zielbahnhof ueberlastet: Ladekapazitaet oder Zuglimit pruefen"
+                    ? "Schienenweg oder Fahrplan ist kaputt — das löst sich nicht von selbst"
+                    : "Zielbahnhof überlastet: Ladekapazität oder Zuglimit prüfen"
             });
         }
     }
@@ -451,7 +448,7 @@ public sealed class ProblemAnalyzer {
                 Severity = 0.5,
                 Title = $"Plattform {Json.Str(p, "name")}: {string.Join(", ", warnings)}",
                 Detail = $"Zustand {Json.Str(p, "state")}, Position {Json.Str(p, "location")}",
-                Suggestion = "Treibstoff-Nachschub der Plattform pruefen"
+                Suggestion = "Treibstoff-Nachschub der Plattform prüfen"
             });
         }
     }
@@ -470,17 +467,17 @@ public sealed class ProblemAnalyzer {
                 Domain = "research",
                 Severity = 0.4,
                 Title = "Keine Forschung aktiv",
-                Detail = $"{candidates} Technologien waeren forschbar, die Warteschlange ist leer",
+                Detail = $"{candidates} Technologien wären forschbar, die Warteschlange ist leer",
                 Suggestion = "Forschung setzen — die Labore stehen sonst nur herum"
             });
         }
 
         int labs = Json.Int(rs.Data, "active_labs");
-        if(queue > 0 && labs == 0) {
+        if(queue > 0 && labs == 0 && !researchExplained) {
             outp.Add(new Problem {
                 Domain = "research",
                 Severity = 0.5,
-                Title = "Forschung laeuft, aber kein Labor arbeitet",
+                Title = "Forschung läuft, aber kein Labor arbeitet",
                 Detail = "aktive Labore: 0",
                 Suggestion = "Wissenschaftspakete oder Strom an den Laboren fehlen"
             });

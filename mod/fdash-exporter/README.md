@@ -99,6 +99,8 @@ Also available in-game: `/fdash-status`.
 | `circuits` | 5 s | constant combinators whose description starts with `FDASH:` |
 | `research_state` | 15 s | researchable technologies, lab count and speed |
 | `recipe_state` | 60 s | researched technologies, plus recipes that are enabled or disabled regardless of research |
+| `sites` | 10 s | machines per recipe and 64×64 map cell: finished crafts, missing ingredients, what blocks a full output; science packs missing in the labs |
+| `requests` | 10 s | items requester and buffer chests ask for but do not get, with the network stock |
 | `drills` | 30 s | mining drills per resource: counts, theoretical max rate |
 | `resources` | 60 s | ore patches: remaining amount, coverage, depletion estimate |
 | `platforms` | 10 s | Space Age platforms: thruster fuel, warnings |

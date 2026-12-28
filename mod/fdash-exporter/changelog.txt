@@ -1,4 +1,24 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.8.0
+Date: 2026-12-28
+  Features:
+    - New sites job: machines per recipe and map cell with finished crafts, missing ingredients and
+      the product that blocks a full output, plus the science packs missing in the labs. The
+      dashboard uses it to find the root cause of a shortage.
+    - New requests job: items that requester and buffer chests ask for but do not get.
+    - The trains job lists empty trains that find no free loading station, waiting multidrop trains
+      and trains that can never fill up because they carry two different items.
+    - The stations job reports position, limit and train count of every stop.
+---------------------------------------------------------------------------------------------------
+Version: 0.7.0
+Date: 2026-12-28
+  Features:
+    - New remote function queue_research: appends a technology to the research queue. The dashboard
+      uses it to start the research a planned item needs. Whatever is already queued stays there.
+  Bugfixes:
+    - set_research no longer answers "ok" when the game refuses a technology whose prerequisites
+      are missing.
+---------------------------------------------------------------------------------------------------
 Version: 0.6.0
 Date: 2026-12-27
   Features:

@@ -354,13 +354,14 @@ internal sealed class BlockLayouter {
         List<(Tile From, Tile To)> consumers = new List<(Tile, Tile)>();
         HashSet<Tile> keepFree = new HashSet<Tile>();
         HashSet<Tile> goodPole = new HashSet<Tile>();
+        int number = 0;
         for(int row = 0; row < frames.Count; row++) {
             Frame f = frames[row];
             int here = c.Rows[row];
             int lastU = here * length + (here - 1) * c.Gap - 1;
             for(int m = 0; m < here; m++) {
                 int u0 = m * (length + c.Gap);
-                placeMachine(c, f, u0, margin[0], router, result, consumers, netOf, keepFree);
+                placeMachine(c, f, u0, margin[0], number++, router, result, consumers, netOf, keepFree);
             }
             for(int s = 0; s < 2; s++) {
                 int v = s == 0 ? margin[0] - 1 : margin[0] + depth;
@@ -417,7 +418,7 @@ internal sealed class BlockLayouter {
         return result;
     }
 
-    private void placeMachine(Candidate c, Frame f, int u0, int v0, Router router, LayoutResult result,
+    private void placeMachine(Candidate c, Frame f, int u0, int v0, int number, Router router, LayoutResult result,
             List<(Tile, Tile)> consumers, Func<string, NetKind, Net> netOf, HashSet<Tile> keepFree) {
         int length = c.Column ? c.View.Height : c.View.Width, depth = c.Column ? c.View.Width : c.View.Height;
         Tile a = f.At(u0, v0), b = f.At(u0 + length - 1, v0 + depth - 1);
@@ -426,7 +427,8 @@ internal sealed class BlockLayouter {
         JsonObject extra = request.MachineExtra?.DeepClone().AsObject() ?? new JsonObject();
         if(request.Recipe != null) extra["recipe"] = request.Recipe;
         if(c.View.Mirror) extra["mirror"] = true;
-        result.Entities.Add(new LayoutEntity(request.Building, corner.X + c.View.Width / 2.0, corner.Y + c.View.Height / 2.0, c.View.Direction * 4, extra));
+        result.Entities.Add(new LayoutEntity(request.Building, corner.X + c.View.Width / 2.0, corner.Y + c.View.Height / 2.0, c.View.Direction * 4, extra,
+            new MachineSlot(null, number, c.View.Width, c.View.Height)));
         consumers.Add((corner, new Tile(corner.X + c.View.Width - 1, corner.Y + c.View.Height - 1)));
 
         Dictionary<int, List<Crossing>> groups = new Dictionary<int, List<Crossing>>();
@@ -611,7 +613,8 @@ internal sealed class BlockLayouter {
                     foreach(LayoutWire e in module!.Wires) result.Wires.Add(new LayoutWire(first + e.A, e.PortA, first + e.B, e.PortB));
                     for(int x = 0; x < module.Width; x++) for(int y = 0; y < module.Height; y++) router.Block(new Tile(at.X + x, at.Y + y));
                     foreach(LayoutEntity e in module.Entities) {
-                        result.Entities.Add(e with { X = e.X + at.X, Y = e.Y + at.Y });
+                        MachineSlot? slot = e.Machine == null ? null : e.Machine with { Ware = w.Name, Number = n };
+                        result.Entities.Add(e with { X = e.X + at.X, Y = e.Y + at.Y, Machine = slot });
                         if(e.Name == parts.Pole) poles.Add(new Tile(at.X + (int)Math.Floor(e.X), at.Y + (int)Math.Floor(e.Y)));
                     }
                     Tile port = new Tile(at.X + module.Port.X, at.Y + module.Port.Y);

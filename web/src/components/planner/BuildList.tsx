@@ -1,10 +1,11 @@
 import type { BuildEntry, BuildListData, BuildVariant, MachineEstimate, RequestedItem, SupplyDemand } from "../../lib/types";
-import { count, num, perMin, type RecipeInfo } from "../../lib/planner";
-import { itemMatches } from "../../lib/format";
+import { count, num, perSec, rate, type RecipeInfo } from "../../lib/planner";
 import { ItemIcon } from "../ItemIcon";
 import { RecipeName } from "./RecipePicker";
+import { ResearchButton } from "./ResearchButton";
 import { Section } from "./Section";
 import { BlueprintButton } from "./BlueprintDialog";
+import { bothNames, buildingName, itemMatches, itemName, techName } from "../../lib/names";
 
 export interface BuildListActions {
   onOnSite: (item: string) => void;
@@ -24,10 +25,10 @@ const small = "px-1.5 py-0.5 rounded text-xs border border-panelborder text-gray
 
 function Names({ items, max = 4 }: { items: string[]; max?: number }) {
   return (
-    <span title={items.join("\n")}>
+    <span title={items.map(n => bothNames(n)).join("\n")}>
       {items.slice(0, max).map((n, i) => (
         <span key={n} className="whitespace-nowrap">
-          {i > 0 && ", "}<ItemIcon name={n} size={14} />{n}
+          {i > 0 && ", "}<ItemIcon name={n} size={14} />{itemName(n)}
         </span>
       ))}
       {items.length > max && ` und ${items.length - max} weitere`}
@@ -38,11 +39,11 @@ function Names({ items, max = 4 }: { items: string[]; max?: number }) {
 function Machines({ est }: { est: MachineEstimate }) {
   const text = est.measured
     ? "mit dem gemessenen Tempo der laufenden Maschinen"
-    : `mit dem Grundtempo von ${est.building}, dem kleinsten passenden Gebäude, ohne Module`;
+    : `mit dem Grundtempo von ${est.building && buildingName(est.building)}, dem kleinsten passenden Gebäude, ohne Module`;
   return (
     <span className="whitespace-nowrap" title={`${num(est.count)} Maschinen, gerechnet ${text}`}>
       ca. {Math.ceil(est.count - 1e-6).toLocaleString("de-DE")} ×{" "}
-      {est.building ? <ItemIcon name={est.building} size={16} fallback={est.building} /> : "Maschinen"}
+      {est.building ? <ItemIcon name={est.building} size={16} fallback={buildingName(est.building)} /> : "Maschinen"}
       {est.needsModules && <span className="text-gray-500">(mit Modulen viel weniger)</span>}
     </span>
   );
@@ -58,7 +59,7 @@ function VariantLine({ v, several, c }: { v: BuildVariant; several: boolean; c: 
       </span>
       <span className="flex items-center" aria-hidden>
         {v.ingredients.map(i => (
-          <span key={i.name} title={`${num(i.amount)} × ${i.name}`}
+          <span key={i.name} title={`${num(i.amount)} × ${itemName(i.name)}`}
             className={`rounded ${v.missing.includes(i.name) ? "bg-warn/30"
               : v.localOnly.includes(i.name) ? "bg-sky-500/30" : ""} pl-0.5`}>
             <ItemIcon name={i.name} size={18} />
@@ -67,15 +68,16 @@ function VariantLine({ v, several, c }: { v: BuildVariant; several: boolean; c: 
       </span>
       {v.missing.length > 0 && <span>wartet auf <Names items={v.missing} /></span>}
       {last && (
-        <span className="text-sky-300" title={v.techs.join("\n")}>
-          Forschung: {last}{v.techs.length > 1 && ` (${v.techs.length} fehlen)`}
+        <span className="text-sky-300" title={v.techs.map(techName).join("\n")}>
+          Forschung: {techName(last)}{v.techs.length > 1 && ` (${v.techs.length} fehlen)`}
         </span>
       )}
+      {v.tier === "researchable" && <ResearchButton techs={v.techs} />}
       {v.tier === "locked" && <span className="text-crit">Rezept ist gesperrt</span>}
       {v.tier === "out_of_reach" && <span>braucht ein späteres Science Pack</span>}
       {v.localOnly.length > 0 && <span className="text-sky-400">nur lokal: <Names items={v.localOnly} /></span>}
       {v.cycle.length > 0 && <span>braucht Startmenge: <Names items={v.cycle} /></span>}
-      {v.requiredPerMin != null && v.requiredPerMin > 0 && several && <span>{perMin(v.requiredPerMin)}</span>}
+      {v.requiredPerMin != null && v.requiredPerMin > 0 && several && <span>{perSec(v.requiredPerMin)}</span>}
       {v.machines && v.machines.count > 0 && <Machines est={v.machines} />}
     </div>
   );
@@ -95,9 +97,9 @@ function EntryRow({ e, c }: { e: BuildEntry; c: Common }) {
       <div className="flex-1 min-w-0">
         <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
           <button className="font-medium hover:underline" title="Im Baum zeigen"
-            onClick={() => c.onOpenChain(e.chains[0], e.item)}>{e.item}</button>
+            onClick={() => c.onOpenChain(e.chains[0], e.item)}><span title={e.item}>{itemName(e.item)}</span></button>
           {e.requiredPerMin != null && e.requiredPerMin > 0 &&
-            <span className="text-xs tabular-nums">{perMin(e.requiredPerMin)}</span>}
+            <span className="text-xs tabular-nums">{perSec(e.requiredPerMin)}</span>}
           {e.unlocks > 0 && <span className="text-xs text-gray-500">{count(e.unlocks, "Item wartet", "Items warten")} darauf</span>}
           {e.requestStations > 0 && <span className="text-xs text-warn">
             {e.requestStations === 1 ? "Station fordert es schon an" : `${e.requestStations} Stationen fordern es schon an`}
@@ -106,7 +108,7 @@ function EntryRow({ e, c }: { e: BuildEntry; c: Common }) {
           {c.showChains && (
             <span className="text-xs text-gray-500">
               für {e.chains.map(id => (
-                <ItemIcon key={id} name={c.chainTarget(id)} size={14} title={c.chainTarget(id)} fallback={c.chainTarget(id)} />
+                <ItemIcon key={id} name={c.chainTarget(id)} size={14} fallback={itemName(c.chainTarget(id))} />
               ))}
             </span>
           )}
@@ -136,7 +138,7 @@ function RequestedRow({ r, c }: { r: RequestedItem; c: Common }) {
     <div className="px-3 py-1.5 flex items-center gap-2 hover:bg-white/5">
       <ItemIcon name={r.item} size={24} />
       <div className="flex-1 min-w-0 text-sm flex flex-wrap items-baseline gap-x-2">
-        <span className="font-medium">{r.item}</span>
+        <span className="font-medium" title={r.item}>{itemName(r.item)}</span>
         <span className="text-xs text-gray-400">
           {count(r.stations, "Station", "Stationen")}
           {r.machines > 0 && ` · ${count(r.machines, "Maschine läuft", "Maschinen laufen")}, aber ohne Lieferstation`}
@@ -159,11 +161,11 @@ function RunningRow({ s, c }: { s: SupplyDemand; c: Common }) {
       <ItemIcon name={s.item} size={20} />
       <div className="flex-1 min-w-0 text-sm flex flex-wrap items-baseline gap-x-2">
         <button className="font-medium hover:underline" title="Im Baum zeigen"
-          onClick={() => c.onOpenChain(s.chains[0], s.item)}>{s.item}</button>
+          onClick={() => c.onOpenChain(s.chains[0], s.item)}><span title={s.item}>{itemName(s.item)}</span></button>
         <span className="text-xs text-gray-400">
           {count(s.machines, "Maschine", "Maschinen")}
-          {s.producedPerMin > 0 && ` · ${perMin(s.producedPerMin)}`}
-          {s.requiredPerMin != null && ` · ${perMin(s.requiredPerMin)} zusätzlich nötig`}
+          {s.producedPerMin > 0 && ` · ${perSec(s.producedPerMin)}`}
+          {s.requiredPerMin != null && ` · ${perSec(s.requiredPerMin)} zusätzlich nötig`}
         </span>
         {s.requestStations > 0 && <span className="text-xs text-warn">Station fordert es schon an</span>}
       </div>
@@ -179,13 +181,13 @@ function DemandRow({ s }: { s: SupplyDemand }) {
   return (
     <div className="px-3 py-1 flex items-center gap-2 text-sm">
       <ItemIcon name={s.item} size={20} />
-      <span className="flex-1 min-w-0 truncate">{s.item}</span>
+      <span className="flex-1 min-w-0 truncate" title={s.item}>{itemName(s.item)}</span>
       <span className={`tabular-nums ${short ? "text-warn" : "text-ok"}`}
         title={short ? "Der aktuelle Überschuss reicht dafür nicht" : "Der aktuelle Überschuss reicht"}>
-        +{perMin(s.requiredPerMin ?? 0)}
+        +{perSec(s.requiredPerMin ?? 0)}
       </span>
       <span className="text-xs text-gray-500 tabular-nums w-56 text-right">
-        jetzt {num(s.producedPerMin)} erzeugt, {num(s.consumedPerMin)} verbraucht
+        jetzt {rate(s.producedPerMin)} erzeugt, {rate(s.consumedPerMin)} verbraucht
       </span>
     </div>
   );

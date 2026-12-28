@@ -113,7 +113,13 @@ export interface BlockStation {
   included: boolean;
   /** Haltestellen im Block, mehr als eine bei großen Mengen. */
   stops: number;
+  /** Nur in einem Block ohne Maschinen: die Menge, für die die Haltestellen gezählt sind. */
+  perMin?: number | null;
   train: boolean;
+  /** Züge je Haltestelle, zugleich das Zuglimit. */
+  trainsPerStop: number;
+  /** 2, wo hinter dem ersten Zug noch einer Platz hat. */
+  mostTrains: number;
   onSite: boolean;
   noTrain: "delivery" | "no_supplier" | "long_train" | null;
 }
@@ -130,6 +136,8 @@ export interface SiteMachines {
   recipe: string;
   building: string;
   count: number;
+  width: number;
+  height: number;
 }
 
 export interface WareFlow {
@@ -193,13 +201,45 @@ export interface StationBlockPlan {
   error: "no_stations" | "too_many_stations" | "no_layout" | null;
   /** null, wenn nur Stationen gefragt waren. */
   production: ProductionPlan | null;
+  /** Rohstoffe, aus denen ein Block die Ware über mehrere Rezepte selbst machen kann. */
+  chainRaws?: string[];
   maxStations: number;
   trains: number;
   entities: number;
   blueprint: string | null;
   /** Kennung des Strings, damit ein Testlauf zu genau diesem Block gehört. */
   blueprintId: string | null;
+  /** Derselbe Block mit weniger Maschinen, wenn `initial` gefragt war. */
+  starter?: StationBlockPlan | null;
+  /** Der ganze Block zum Darüberlegen, ohne Züge. */
+  expansion?: string | null;
+  /** Nur in einem Block ohne Maschinen: das Gebäude, für das gezählt wurde. */
+  building?: string | null;
+  buildings?: BuildingChoice[];
 }
+
+/** Teilausbau oder der ganze Block darüber. */
+export type BlueprintStage = "starter" | "expansion";
+
+/** Gemeldeter Block oder der Vollausbau zu einem Teilausbau. */
+export interface SavedBlueprint {
+  id: number;
+  kind: "report" | "expansion";
+  surface: string;
+  recipe: string;
+  item: string;
+  note: string;
+  machines: number;
+  initial: number;
+  /** UTC, `JJJJ-MM-TT hh:mm:ss` */
+  createdAt: string;
+  /** Nur beim Abruf eines einzelnen Eintrags. */
+  blueprint?: string | null;
+}
+
+export interface ResearchQueue { canWrite: boolean; queue: string[] }
+
+export interface ResearchStarted { result: "ok" | "rejected"; reason?: string; queue?: string[] }
 
 export interface BlockTestFlow {
   item: string;
@@ -264,17 +304,36 @@ export interface BlueprintRequest {
   trains: boolean;
   include: Record<string, boolean>;
   names: Record<string, string>;
+  /** Stationsschlüssel → Züge je Haltestelle, zugleich das Zuglimit. */
+  trainCounts?: Record<string, number>;
   /** 0 = nur Stationen. */
   machines: number;
   /** So viele Maschinen wie möglich, `machines` gilt dann nicht. */
   most?: boolean;
+  /** Fürs Erste nur so viele Maschinen setzen, 0 = alle. */
+  initial?: number;
+  /** Nur Stationen, passend für `machines` Maschinen. */
+  stationsOnly?: boolean;
   /** Größe des Blocks in 128×128-Zellen. */
   cellsWide?: number;
   cellsHigh?: number;
   building?: string;
+  /** Die ganze Kette ab diesem Rohstoff bauen statt nur das Rezept; dann zählt `chainPerMin`, nicht `machines`. */
+  chainFrom?: string;
+  chainPerMin?: number;
   byproducts: Record<string, ByproductMode>;
   /** Zutat → Herkunft; ohne Eintrag entscheidet `include`. */
   sources: Record<string, IngredientSource>;
+}
+
+/** Die letzte Auswahl bei einer Ware. Der Server nimmt sie beim nächsten Blueprint als Vorauswahl. */
+export interface WareChoice {
+  /** Station mitnehmen, wenn der Block keine Maschinen bekommt. */
+  include?: boolean;
+  station?: string;
+  source?: IngredientSource;
+  byproduct?: ByproductMode;
+  trains?: number;
 }
 
 /** Womit neue Loks losfahren; gilt für alle Blueprints. */
@@ -364,3 +423,28 @@ export interface BuildListData {
 }
 
 export type ItemFlag = "onsite" | "later" | "dismissed";
+
+// Abgeleiteter Job `bottlenecks@surface` (BottleneckAnalyzer im Server).
+export interface MapPos { x: number; y: number; }
+export interface BlockedItem {
+  item: string; trains: number; chests: number; research: boolean;
+  wait_seconds: number;
+  chain: { item: string; note: string }[];
+}
+export interface Bottleneck {
+  item: string; kind: string; reason: string; action: string;
+  minor: boolean;
+  position?: MapPos | null;
+  trains: number; chests: number; research: boolean;
+  blocked: BlockedItem[];
+}
+export interface UndeliveredItem {
+  item: string; chests: number; empty: number; missing: number;
+  root: string; root_kind: string; positions: MapPos[];
+}
+export interface BottleneckReport {
+  detailed: boolean; paused: boolean; window_minutes: number; waiting_trains: number;
+  roots: Bottleneck[];
+  undelivered: UndeliveredItem[];
+  mixed_trains: { id: number; station: string; wait_seconds: number; position: MapPos; cargo: TrainCargo[] }[];
+}

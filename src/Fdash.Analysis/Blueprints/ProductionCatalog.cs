@@ -51,6 +51,8 @@ public sealed class ProductionCatalog {
     public Func<string, bool> Unlocked { get; init; } = _ => true;
     /// <summary>Wie viele Haltestellen eine Ware liefern; entscheidet zwischen gleichwertigen Brennstoffen.</summary>
     public Func<string, int> Suppliers { get; init; } = _ => 0;
+    /// <summary>Was aus dem Boden kommt.</summary>
+    public IReadOnlyCollection<string> Raws { get; init; } = new List<string>();
 
     /// <summary>False bei einem Export vor Mod 0.6.0: Ohne Gebaeudegroessen laesst sich nichts zeichnen.</summary>
     public bool Ready => Logistics.Count > 0;
