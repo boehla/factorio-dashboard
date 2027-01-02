@@ -49,6 +49,49 @@ jobs:
       - run: npm run build
         working-directory: web
 
+  docker:
+    name: Docker (image + smoke test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare a minimal Factorio directory
+        run: |
+          mkdir -p factorio/{mods,script-output} factorio/data/base/graphics/icons
+          cp mod/fdash-exporter/thumbnail.png factorio/data/base/graphics/icons/iron-plate.png
+          cat > compose.override.yaml <<'YAML'
+          services:
+            dashboard:
+              volumes:
+                - ./factorio:/factorio:ro
+          YAML
+
+      - name: Build and start
+        run: docker compose up -d --build
+
+      - name: Frontend, API and icons answer
+        run: |
+          set -euo pipefail
+          curl -sSf --retry 30 --retry-delay 1 --retry-all-errors localhost:5000/api/health
+          curl -sSf localhost:5000/ | grep -q '<div id="root"'
+          asset=$(curl -sSf localhost:5000/ | grep -o '/assets/[^"]*\.js' | head -1)
+          curl -sSf -o /dev/null "localhost:5000$asset"
+          curl -sSf localhost:5000/api/icon/iron-plate | cmp - mod/fdash-exporter/thumbnail.png
+
+      # The database has to outlive the container, otherwise every update wipes the history.
+      - name: Database survives a new container
+        run: |
+          set -euo pipefail
+          curl -sSf -H 'Content-Type: application/json' -d '{"targetItem":"iron-plate","targetPerMin":60}' localhost:5000/api/supply-chain
+          docker compose down
+          docker compose up -d
+          curl -sSf --retry 30 --retry-delay 1 --retry-all-errors localhost:5000/api/health
+          curl -sSf localhost:5000/api/supply-chain | tee /dev/stderr | grep -q iron-plate
+
+      - name: Container log
+        if: always()
+        run: docker compose logs --no-color
+
   mod:
     name: Mod (Lua checks + packaging)
     runs-on: ubuntu-latest

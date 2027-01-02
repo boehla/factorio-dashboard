@@ -205,6 +205,48 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1
 .\publish\Fdash.Api.exe
 ```
 
+### Docker/Linux
+
+The image builds the frontend and the server, so neither .NET nor Node is needed on the host. Install the mod first (step 1).
+The container expects Factorio's directories under `/factorio` and keeps its database in the `fdash-data` volume.
+
+```bash
+git clone https://github.com/boehla/factorio-dashboard && cd factorio-dashboard
+```
+
+Create a `compose.override.yaml` next to `docker-compose.yaml`. It is ignored by git, so paths and password stay local:
+
+```yaml
+services:
+  dashboard:
+    volumes:
+      # Written by the mod, required for the file transport
+      - ~/.factorio/script-output:/factorio/script-output:ro
+      # Optional, for icons and item names (see step 3 for the dump)
+      - ~/.factorio/mods:/factorio/mods:ro
+      - ~/.steam/steam/steamapps/common/Factorio/data:/factorio/data:ro
+    # Only for RCON (auto-research, or Factorio without a shared directory)
+    #extra_hosts:
+    #  - host.docker.internal:host-gateway
+    #environment:
+    #  Collector__Host: host.docker.internal
+    #  Collector__RconPassword: secret
+```
+
+Adjust the left-hand paths to your installation. If `data`, `mods` and `script-output` share one directory, as in the zip
+package, the single mount `/path/to/factorio:/factorio:ro` is enough.
+
+```bash
+docker compose up -d --build                # start, http://localhost:5000
+docker compose logs -f                      # follow the log
+git pull && docker compose up -d --build    # update
+docker compose down                         # stop; add -v to delete the database as well
+```
+
+Port 5000 is reachable from the whole network and the dashboard has no login. To keep it on the host, change the port in
+`docker-compose.yaml` to `127.0.0.1:5000:5000`. **Testen** is switched off in the container, because it has to start
+Factorio itself.
+
 ## Checking that data arrives
 
 ```
